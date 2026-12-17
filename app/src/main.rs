@@ -5,6 +5,8 @@
 mod app;
 mod check;
 mod chrome;
+mod dev;
+mod develop_ui;
 mod info;
 mod library;
 mod loader;

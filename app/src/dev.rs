@@ -1,0 +1,356 @@
+//! One photo open for editing: its settings, undo history, and the background thread that draws
+//! the edited picture while a slider moves (the newest request always wins).
+
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
+
+use glint_core::develop::{self, Edit};
+use glint_core::{Photo, thumbs};
+
+/// Longest side of the picture the sliders work on while editing.
+pub const PROXY_EDGE: u32 = 1800;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Compare {
+    Off,
+    Split,
+    Before,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Aspect {
+    Free,
+    Original,
+    /// Width divided by height.
+    Fixed(f32),
+}
+
+struct Request {
+    serial: u64,
+    edit: Edit,
+    crop_mode: bool,
+    want_before: bool,
+    /// Draw on a half-size copy (while a slider is being dragged).
+    fast: bool,
+}
+
+pub struct Output {
+    pub serial: u64,
+    pub after: egui::ColorImage,
+    pub before: Option<egui::ColorImage>,
+    pub hist: [[u32; 64]; 4],
+    /// Size of the turned picture (what crop fractions refer to).
+    pub canvas: (u32, u32),
+}
+
+pub enum Msg {
+    Failed,
+    Ready(Box<Output>),
+}
+
+fn to_color(img: &image::RgbaImage) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+pub struct Dev {
+    pub id: i64,
+    pub name: String,
+    pub edit: Edit,
+    pub saved: Edit,
+    pub undo: Vec<Edit>,
+    pub redo: Vec<Edit>,
+    in_gesture: bool,
+    tx: Sender<Request>,
+    rx: Receiver<Msg>,
+    serial: u64,
+    sent: Option<(Edit, bool, bool, bool)>,
+    pub after: Option<egui::TextureHandle>,
+    pub before: Option<egui::TextureHandle>,
+    pub hist: Option<[[u32; 64]; 4]>,
+    pub canvas: (u32, u32),
+    pub failed: bool,
+    pub compare: Compare,
+    pub split: f32,
+    pub crop_mode: bool,
+    pub aspect: Aspect,
+    pub band: usize,
+    pub last_change: Instant,
+    pub raw: bool,
+    pub preset_name: String,
+}
+
+impl Dev {
+    pub fn open(ctx: &egui::Context, photo: &Photo) -> Self {
+        let (tx, req_rx) = mpsc::channel::<Request>();
+        let (out_tx, rx) = mpsc::channel::<Msg>();
+        let (p, ctx2) = (photo.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let Some(proxy) = thumbs::load_oriented(&p, PROXY_EDGE) else {
+                let _ = out_tx.send(Msg::Failed);
+                ctx2.request_repaint();
+                return;
+            };
+            let half = {
+                let (w, h) = (proxy.width().div_ceil(2).max(1), proxy.height().div_ceil(2).max(1));
+                image::imageops::resize(&proxy, w, h, image::imageops::FilterType::Triangle)
+            };
+            let canvas_of = |e: &Edit| develop::turned_size(proxy.width(), proxy.height(), e);
+            let mut before_key: Option<(Edit, bool)> = None;
+            while let Ok(mut req) = req_rx.recv() {
+                while let Ok(newer) = req_rx.try_recv() {
+                    req = newer;
+                }
+                let base = if req.fast { &half } else { &proxy };
+                let after = if req.crop_mode {
+                    develop::color(&develop::geometry(base, &req.edit, false), &Edit { crop: None, ..req.edit.clone() })
+                } else {
+                    develop::render(base, &req.edit)
+                };
+                let hist = develop::histogram(&after);
+                let mut before = None;
+                if req.want_before && !req.fast {
+                    let key = (req.edit.geometry_only(), req.crop_mode);
+                    if before_key.as_ref() != Some(&key) {
+                        before = Some(to_color(&develop::geometry(&proxy, &req.edit, !req.crop_mode)));
+                        before_key = Some(key);
+                    }
+                }
+                let out = Output { serial: req.serial, after: to_color(&after), before, hist, canvas: canvas_of(&req.edit) };
+                if out_tx.send(Msg::Ready(Box::new(out))).is_err() {
+                    return;
+                }
+                ctx2.request_repaint();
+            }
+        });
+        let edit = photo.edit.clone().unwrap_or_default();
+        Self {
+            id: photo.id,
+            name: photo.name.clone(),
+            saved: edit.clone(),
+            edit,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            in_gesture: false,
+            tx,
+            rx,
+            serial: 0,
+            sent: None,
+            after: None,
+            before: None,
+            hist: None,
+            canvas: (photo.shown_size().0.max(1), photo.shown_size().1.max(1)),
+            failed: false,
+            compare: Compare::Off,
+            split: 0.5,
+            crop_mode: false,
+            aspect: Aspect::Free,
+            band: 0,
+            last_change: Instant::now(),
+            raw: photo.raw,
+            preset_name: String::new(),
+        }
+    }
+
+    /// Takes finished pictures and asks for a new one when the settings changed. Once per frame.
+    pub fn pump(&mut self, ctx: &egui::Context) {
+        let mut newest = None;
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Failed => self.failed = true,
+                Msg::Ready(o) => newest = Some(o),
+            }
+        }
+        if let Some(o) = newest {
+            if o.serial == self.serial {
+                self.after = Some(ctx.load_texture(format!("dev-after-{}", self.id), o.after, egui::TextureOptions::LINEAR));
+                self.hist = Some(o.hist);
+            }
+            if let Some(b) = o.before {
+                self.before = Some(ctx.load_texture(format!("dev-before-{}", self.id), b, egui::TextureOptions::LINEAR));
+            }
+            self.canvas = o.canvas;
+        }
+        let want_before = self.compare != Compare::Off;
+        // While the pointer is down (a slider drag), draw a half-size picture so it keeps up.
+        let fast = ctx.input(|i| i.pointer.any_down()) && self.edit != self.saved;
+        let key = (self.edit.clone(), self.crop_mode, want_before, fast);
+        if self.sent.as_ref() != Some(&key) && !self.failed {
+            self.serial += 1;
+            let _ = self.tx.send(Request { serial: self.serial, edit: self.edit.clone(), crop_mode: self.crop_mode, want_before, fast });
+            self.sent = Some(key);
+        }
+    }
+
+    /// Call after the screens ran: records undo steps for what changed in this frame.
+    pub fn after_ui(&mut self, before_ui: &Edit, pointer_down: bool) {
+        if self.edit != *before_ui {
+            if !self.in_gesture {
+                self.undo.push(before_ui.clone());
+                if self.undo.len() > 100 {
+                    self.undo.remove(0);
+                }
+                self.redo.clear();
+                self.in_gesture = true;
+            }
+            self.last_change = Instant::now();
+        }
+        if !pointer_down {
+            self.in_gesture = false;
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(e) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.edit, e));
+            self.last_change = Instant::now();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(e) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.edit, e));
+            self.last_change = Instant::now();
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.edit != self.saved
+    }
+}
+
+// ---- crop dragging -----------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Handle {
+    Move,
+    N,
+    S,
+    E,
+    W,
+    NE,
+    NW,
+    SE,
+    SW,
+}
+
+const MIN: f32 = 0.04;
+
+/// Moves or resizes a crop rectangle (x, y, w, h as fractions) by a drag of (dx, dy) fractions.
+/// `aspect` is width divided by height in fractions (so it already accounts for the picture's
+/// shape); None leaves the shape free.
+pub fn drag_crop(start: [f32; 4], h: Handle, dx: f32, dy: f32, aspect: Option<f32>) -> [f32; 4] {
+    let (mut x0, mut y0, mut x1, mut y1) = (start[0], start[1], start[0] + start[2], start[1] + start[3]);
+    if h == Handle::Move {
+        let (w, hh) = (x1 - x0, y1 - y0);
+        let nx = (x0 + dx).clamp(0.0, 1.0 - w);
+        let ny = (y0 + dy).clamp(0.0, 1.0 - hh);
+        return [nx, ny, w, hh];
+    }
+    let west = matches!(h, Handle::W | Handle::NW | Handle::SW);
+    let east = matches!(h, Handle::E | Handle::NE | Handle::SE);
+    let north = matches!(h, Handle::N | Handle::NW | Handle::NE);
+    let south = matches!(h, Handle::S | Handle::SW | Handle::SE);
+    if west {
+        x0 = (x0 + dx).clamp(0.0, x1 - MIN);
+    }
+    if east {
+        x1 = (x1 + dx).clamp(x0 + MIN, 1.0);
+    }
+    if north {
+        y0 = (y0 + dy).clamp(0.0, y1 - MIN);
+    }
+    if south {
+        y1 = (y1 + dy).clamp(y0 + MIN, 1.0);
+    }
+    let Some(a) = aspect else { return [x0, y0, x1 - x0, y1 - y0] };
+    let corner = (west || east) && (north || south);
+    if corner {
+        // The opposite corner stays put.
+        let (ax, ay) = (if west { start[0] + start[2] } else { start[0] }, if north { start[1] + start[3] } else { start[1] });
+        let (mx, my) = (if west { x0 } else { x1 }, if north { y0 } else { y1 });
+        let (mut w, mut hh) = ((mx - ax).abs(), (my - ay).abs());
+        if w < hh * a {
+            w = hh * a;
+        } else {
+            hh = w / a;
+        }
+        let avail_w = if west { ax } else { 1.0 - ax };
+        let avail_h = if north { ay } else { 1.0 - ay };
+        let s = (avail_w / w).min(avail_h / hh).min(1.0);
+        let (w, hh) = ((w * s).max(MIN), (hh * s).max(MIN / a.max(0.01)));
+        let (nx0, nx1) = if west { (ax - w, ax) } else { (ax, ax + w) };
+        let (ny0, ny1) = if north { (ay - hh, ay) } else { (ay, ay + hh) };
+        return [nx0, ny0, nx1 - nx0, ny1 - ny0];
+    }
+    // Edge: the other side follows around the middle.
+    let (cx, cy) = (start[0] + start[2] / 2.0, start[1] + start[3] / 2.0);
+    if west || east {
+        let mut w = x1 - x0;
+        let mut hh = w / a;
+        if hh > 1.0 {
+            hh = 1.0;
+            w = a;
+        }
+        let nx0 = if west { x1 - w } else { x0 };
+        let ny0 = (cy - hh / 2.0).clamp(0.0, 1.0 - hh);
+        [nx0.clamp(0.0, 1.0 - w), ny0, w, hh]
+    } else {
+        let mut hh = y1 - y0;
+        let mut w = hh * a;
+        if w > 1.0 {
+            w = 1.0;
+            hh = 1.0 / a;
+        }
+        let ny0 = if north { y1 - hh } else { y0 };
+        let nx0 = (cx - w / 2.0).clamp(0.0, 1.0 - w);
+        [nx0, ny0.clamp(0.0, 1.0 - hh), w, hh]
+    }
+}
+
+/// The biggest rectangle of the given shape inside `within` (x, y, w, h fractions), centered on it.
+pub fn fit_aspect(within: [f32; 4], aspect: f32) -> [f32; 4] {
+    let [x, y, w, h] = within;
+    let (nw, nh) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
+    [x + (w - nw) / 2.0, y + (h - nh) / 2.0, nw, nh]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inside(r: [f32; 4]) -> bool {
+        r[0] >= -1e-4 && r[1] >= -1e-4 && r[0] + r[2] <= 1.0001 && r[1] + r[3] <= 1.0001 && r[2] > 0.0 && r[3] > 0.0
+    }
+
+    #[test]
+    fn moving_stays_inside_the_picture() {
+        let r = drag_crop([0.2, 0.2, 0.5, 0.5], Handle::Move, 2.0, -2.0, None);
+        assert_eq!(r, [0.5, 0.0, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn free_resize_follows_the_pointer_and_never_flips() {
+        let r = drag_crop([0.2, 0.2, 0.5, 0.5], Handle::SE, 0.1, 0.1, None);
+        assert!((r[2] - 0.6).abs() < 1e-5 && (r[3] - 0.6).abs() < 1e-5);
+        let r = drag_crop([0.2, 0.2, 0.5, 0.5], Handle::W, 5.0, 0.0, None);
+        assert!(r[2] >= MIN - 1e-5 && inside(r));
+    }
+
+    #[test]
+    fn locked_shape_is_kept_for_every_handle() {
+        let a = 1.5;
+        for h in [Handle::N, Handle::S, Handle::E, Handle::W, Handle::NE, Handle::NW, Handle::SE, Handle::SW] {
+            for (dx, dy) in [(0.1, 0.05), (-0.2, 0.3), (0.5, 0.5), (-0.5, -0.5), (0.0, 0.2)] {
+                let r = drag_crop([0.3, 0.3, 0.3, 0.2], h, dx, dy, Some(a));
+                assert!(inside(r), "{h:?} {dx},{dy} -> {r:?}");
+                assert!((r[2] / r[3] - a).abs() < 0.02, "{h:?} {dx},{dy} -> {r:?} shape {}", r[2] / r[3]);
+            }
+        }
+    }
+
+    #[test]
+    fn fitting_a_shape_centers_it() {
+        let r = fit_aspect([0.0, 0.0, 1.0, 1.0], 2.0);
+        assert!((r[2] - 1.0).abs() < 1e-6 && (r[3] - 0.5).abs() < 1e-6 && (r[1] - 0.25).abs() < 1e-6);
+    }
+}

@@ -2,6 +2,7 @@
 //! Nothing here touches the original files; they are only ever read.
 
 pub mod catalog;
+pub mod develop;
 pub mod import;
 pub mod meta;
 pub mod settings;

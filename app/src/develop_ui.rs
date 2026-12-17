@@ -1,0 +1,605 @@
+//! The Develop screen: the bar on top, the picture (with before/after and the crop tool) and
+//! the sliders on the right.
+
+use std::ops::RangeInclusive;
+
+use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use glint_core::develop::{self, Edit, HSL_BANDS};
+use sedge_kit::{self as kit, icons};
+
+use crate::dev::{Aspect, Compare, Dev, Handle, drag_crop, fit_aspect};
+use crate::state::{Action, Studio};
+use crate::widgets::{self, GOLD};
+
+// ---- top bar -----------------------------------------------------------------------------------
+
+pub fn show_bar(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    let Some(dev) = s.dev.as_mut() else { return };
+    let mut leave = false;
+    let mut copy = false;
+    let mut paste = false;
+    let mut save_preset: Option<String> = None;
+    let mut apply: Option<Edit> = None;
+    let mut said: Option<String> = None;
+    let has_clip = s.clip.is_some();
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if kit::icon_button(ui, icons::ARROW_LEFT, "Back to the photo (Esc)").clicked() {
+            leave = true;
+        }
+        ui.label(RichText::new(&dev.name).strong());
+        if dev.dirty() {
+            ui.label(RichText::new("editing…").small().color(p.muted));
+        }
+        ui.add_space(10.0);
+
+        let mut cmp = dev.compare;
+        ui.scope(|ui| {
+            ui.set_width(210.0);
+            kit::segmented(ui, "compare", &mut cmp, &[(Compare::Off, "After"), (Compare::Split, "Split"), (Compare::Before, "Before")]);
+        });
+        dev.compare = cmp;
+
+        ui.add_space(8.0);
+        if kit::icon_button_sized(ui, icons::ARROW_COUNTER_CLOCKWISE, "Undo (Ctrl+Z)", 18.0, !dev.undo.is_empty(), Some("nothing to undo yet")).clicked() {
+            dev.undo();
+        }
+        if kit::icon_button_sized(ui, icons::ARROW_CLOCKWISE, "Redo (Ctrl+Shift+Z)", 18.0, !dev.redo.is_empty(), Some("nothing to redo")).clicked() {
+            dev.redo();
+        }
+        let has_look = dev.edit != Edit::default();
+        if kit::icon_button_sized(ui, icons::ARROW_U_UP_LEFT, "Reset everything", 18.0, has_look, Some("no changes yet")).clicked() {
+            dev.edit = Edit::default();
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let presets = kit::icon_button(ui, icons::MAGIC_WAND, "Presets");
+            egui::Popup::menu(&presets).show(|ui| {
+                ui.set_min_width(190.0);
+                ui.label(RichText::new("Built in").small().color(p.muted));
+                for pr in develop::builtin_presets() {
+                    if ui.button(pr.name).clicked() {
+                        apply = Some((pr.edit)());
+                        ui.close();
+                    }
+                }
+                if !s.user_presets.is_empty() {
+                    ui.separator();
+                    ui.label(RichText::new("Yours").small().color(p.muted));
+                    for (name, e) in &s.user_presets {
+                        if ui.button(name).clicked() {
+                            apply = Some(e.clone());
+                            ui.close();
+                        }
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new("Save these settings as a preset").small().color(p.muted));
+                let r = ui.add(egui::TextEdit::singleline(&mut dev.preset_name).hint_text("Preset name").desired_width(170.0));
+                let go = ui.input(|i| i.key_pressed(egui::Key::Enter)) && r.lost_focus();
+                if (ui.add_enabled(!dev.preset_name.trim().is_empty(), egui::Button::new("Save")).clicked() || go) && !dev.preset_name.trim().is_empty() {
+                    save_preset = Some(dev.preset_name.trim().to_string());
+                    dev.preset_name.clear();
+                    ui.close();
+                }
+            });
+            if kit::icon_button_sized(ui, icons::CLIPBOARD_TEXT, "Paste settings (Ctrl+Shift+V)", 18.0, has_clip, Some("copy settings from a photo first")).clicked() {
+                paste = true;
+            }
+            if kit::icon_button(ui, icons::COPY, "Copy settings (Ctrl+Shift+C)").clicked() {
+                copy = true;
+            }
+            ui.add_space(6.0);
+            let on = dev.crop_mode;
+            let r = crop_toggle(ui, on);
+            if r.clicked() {
+                dev.crop_mode = !on;
+            }
+        });
+    });
+    if let Some(e) = apply {
+        dev.edit = e.with_geometry_of(&dev.edit);
+    }
+    if paste && let Some(c) = &s.clip {
+        dev.edit = c.with_geometry_of(&dev.edit);
+    }
+    if copy {
+        s.clip = Some(dev.edit.clone());
+        said = Some("Settings copied".to_string());
+    }
+    if let Some(name) = save_preset {
+        let look = Edit { crop: None, angle: 0.0, rot90: 0, flip_h: false, flip_v: false, ..dev.edit.clone() };
+        s.user_presets.retain(|(n, _)| *n != name);
+        s.user_presets.push((name.clone(), look));
+        s.save_presets();
+        said = Some(format!("Preset “{name}” saved"));
+    }
+    if let Some(t) = said {
+        s.say(t);
+    }
+    if leave {
+        s.actions.push(Action::LeaveDevelop);
+    }
+}
+
+fn crop_toggle(ui: &mut Ui, on: bool) -> egui::Response {
+    let p = kit::palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    if on {
+        ui.painter().rect_filled(rect, CornerRadius::same(9), p.accent_bg);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(9), p.hover);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icons::CROP, FontId::proportional(19.0), if on { p.accent_fg } else { p.fg });
+    resp.on_hover_text("Crop and straighten (C)")
+}
+
+// ---- canvas ------------------------------------------------------------------------------------
+
+fn fit_rect(area: Rect, w: f32, h: f32) -> Rect {
+    let a = w / h.max(1.0);
+    let size = if area.width() / area.height().max(1.0) > a { Vec2::new(area.height() * a, area.height()) } else { Vec2::new(area.width(), area.width() / a) };
+    Rect::from_center_size(area.center(), size)
+}
+
+const FULL_UV: Rect = Rect { min: Pos2::ZERO, max: Pos2::new(1.0, 1.0) };
+
+pub fn show_canvas(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    let area = ui.max_rect();
+    let Some(dev) = s.dev.as_mut() else { return };
+    if dev.failed {
+        ui.painter().text(area.center(), Align2::CENTER_CENTER, "This photo can't be opened for editing", FontId::proportional(15.0), p.muted);
+        return;
+    }
+    let Some(after) = dev.after.clone() else {
+        ui.painter().text(area.center(), Align2::CENTER_CENTER, "Opening…", FontId::proportional(15.0), p.muted);
+        return;
+    };
+    let res = after.resolution_vec2();
+    let r = fit_rect(area.shrink(20.0), res.x, res.y);
+    let tint = Color32::WHITE;
+    let compare = if dev.crop_mode { Compare::Off } else { dev.compare };
+    match (compare, dev.before.clone()) {
+        (Compare::Before, Some(b)) => {
+            ui.painter().image(b.id(), r, FULL_UV, tint);
+            tag(ui, r.left_top() + Vec2::new(10.0, 10.0), "Before");
+        }
+        (Compare::Split, Some(b)) => {
+            let x = r.left() + r.width() * dev.split;
+            ui.painter().with_clip_rect(Rect::from_min_max(r.min, Pos2::new(x, r.bottom()))).image(b.id(), r, FULL_UV, tint);
+            ui.painter().with_clip_rect(Rect::from_min_max(Pos2::new(x, r.top()), r.max)).image(after.id(), r, FULL_UV, tint);
+            ui.painter().line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], Stroke::new(2.0, Color32::WHITE));
+            let grip = Rect::from_center_size(Pos2::new(x, r.center().y), Vec2::new(26.0, 26.0));
+            let resp = ui.interact(Rect::from_min_max(Pos2::new(x - 12.0, r.top()), Pos2::new(x + 12.0, r.bottom())), ui.scope_id().with("split"), Sense::drag());
+            ui.painter().circle_filled(grip.center(), 13.0, Color32::from_black_alpha(170));
+            ui.painter().text(grip.center(), Align2::CENTER_CENTER, icons::ARROWS_HORIZONTAL, FontId::proportional(16.0), Color32::WHITE);
+            if resp.dragged() {
+                dev.split = ((ui.input(|i| i.pointer.interact_pos()).map(|q| q.x).unwrap_or(x) - r.left()) / r.width()).clamp(0.02, 0.98);
+            }
+            resp.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            tag(ui, r.left_top() + Vec2::new(10.0, 10.0), "Before");
+            tag(ui, Pos2::new(r.right() - 62.0, r.top() + 10.0), "After");
+        }
+        _ => {
+            ui.painter().image(after.id(), r, FULL_UV, tint);
+        }
+    }
+    if dev.crop_mode {
+        crop_overlay(ui, dev, r);
+    }
+    if dev.raw {
+        tag(ui, Pos2::new(area.left() + 14.0, area.bottom() - 34.0), "RAW: editing the inside preview for now");
+    }
+}
+
+fn tag(ui: &Ui, pos: Pos2, text: &str) {
+    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), Color32::WHITE);
+    let r = Rect::from_min_size(pos, g.size() + Vec2::new(14.0, 8.0));
+    ui.painter().rect_filled(r, CornerRadius::same(7), Color32::from_black_alpha(150));
+    ui.painter().galley(r.min + Vec2::new(7.0, 4.0), g, Color32::WHITE);
+}
+
+fn crop_overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
+    let p = kit::palette(ui.ctx());
+    let c = dev.edit.crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let crop_rect = |c: [f32; 4]| Rect::from_min_size(Pos2::new(r.left() + c[0] * r.width(), r.top() + c[1] * r.height()), Vec2::new(c[2] * r.width(), c[3] * r.height()));
+    let cr = crop_rect(c);
+    let dim = Color32::from_black_alpha(150);
+    let painter = ui.painter();
+    painter.rect_filled(Rect::from_min_max(r.min, Pos2::new(r.right(), cr.top())), 0.0, dim);
+    painter.rect_filled(Rect::from_min_max(Pos2::new(r.left(), cr.bottom()), r.max), 0.0, dim);
+    painter.rect_filled(Rect::from_min_max(Pos2::new(r.left(), cr.top()), Pos2::new(cr.left(), cr.bottom())), 0.0, dim);
+    painter.rect_filled(Rect::from_min_max(Pos2::new(cr.right(), cr.top()), Pos2::new(r.right(), cr.bottom())), 0.0, dim);
+    painter.rect_stroke(cr, 0.0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside);
+    for i in 1..3 {
+        let f = i as f32 / 3.0;
+        let line = Stroke::new(1.0, Color32::from_white_alpha(90));
+        painter.line_segment([Pos2::new(cr.left() + cr.width() * f, cr.top()), Pos2::new(cr.left() + cr.width() * f, cr.bottom())], line);
+        painter.line_segment([Pos2::new(cr.left(), cr.top() + cr.height() * f), Pos2::new(cr.right(), cr.top() + cr.height() * f)], line);
+    }
+    let handles = [
+        (Handle::NW, cr.left_top()),
+        (Handle::NE, cr.right_top()),
+        (Handle::SW, cr.left_bottom()),
+        (Handle::SE, cr.right_bottom()),
+        (Handle::N, cr.center_top()),
+        (Handle::S, cr.center_bottom()),
+        (Handle::W, cr.left_center()),
+        (Handle::E, cr.right_center()),
+    ];
+    for (_, pos) in handles {
+        painter.circle_filled(pos, 6.0, Color32::WHITE);
+        painter.circle_stroke(pos, 6.0, Stroke::new(1.0, Color32::from_black_alpha(120)));
+    }
+    let resp = ui.interact(r.expand(14.0), ui.scope_id().with("crop"), Sense::click_and_drag());
+    let key = egui::Id::unique(("crop-drag", dev.id));
+    let size_px = Vec2::new(dev.canvas.0 as f32, dev.canvas.1 as f32);
+    let aspect_n = match dev.aspect {
+        Aspect::Free => None,
+        Aspect::Original => Some(1.0),
+        Aspect::Fixed(a) => Some(a * size_px.y / size_px.x),
+    };
+    if resp.drag_started()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        let pick = handles.iter().find(|(_, hp)| hp.distance(pos) < 14.0).map(|(h, _)| *h).or_else(|| cr.contains(pos).then_some(Handle::Move));
+        ui.data_mut(|d| d.insert_temp(key, pick.map(|h| (h, c))));
+    }
+    if resp.dragged() {
+        let drag: Option<(Handle, [f32; 4])> = ui.data(|d| d.get_temp::<Option<(Handle, [f32; 4])>>(key)).flatten();
+        if let Some((h, start)) = drag {
+            let d = resp.drag_delta();
+            // Total movement since the drag began, kept in the data so edges don't drift.
+            let tot: Vec2 = ui.data_mut(|dm| {
+                let t = dm.get_temp::<Vec2>(key.with("tot")).unwrap_or(Vec2::ZERO) + d;
+                dm.insert_temp(key.with("tot"), t);
+                t
+            });
+            let new = drag_crop(start, h, tot.x / r.width(), tot.y / r.height(), aspect_n.filter(|a| *a > 0.0));
+            dev.edit.crop = Some(new);
+        }
+    }
+    if resp.drag_stopped() {
+        ui.data_mut(|d| {
+            d.remove::<Vec2>(key.with("tot"));
+        });
+    }
+    let _ = (p, GOLD);
+    if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+        let icon = if let Some((h, _)) = handles.iter().find(|(_, hp)| hp.distance(pos) < 14.0) {
+            match h {
+                Handle::N | Handle::S => egui::CursorIcon::ResizeVertical,
+                Handle::E | Handle::W => egui::CursorIcon::ResizeHorizontal,
+                Handle::NE | Handle::SW => egui::CursorIcon::ResizeNeSw,
+                _ => egui::CursorIcon::ResizeNwSe,
+            }
+        } else if cr.contains(pos) {
+            egui::CursorIcon::Grab
+        } else {
+            egui::CursorIcon::Default
+        };
+        ui.output_mut(|o| o.cursor_icon = icon);
+    }
+    // Size readout.
+    let (pw, ph) = ((c[2] * size_px.x).round(), (c[3] * size_px.y).round());
+    tag(ui, Pos2::new(cr.left(), cr.bottom() + 8.0), &format!("{pw:.0} × {ph:.0}"));
+}
+
+// ---- right panel -------------------------------------------------------------------------------
+
+fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize) {
+    let p = kit::palette(ui.ctx());
+    let was = *v != 0.0;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(13.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let text = if *v == 0.0 { format!("{:.*}", decimals, 0.0) } else { format!("{:+.*}", decimals, *v) };
+            ui.label(RichText::new(text).size(12.5).color(if was { p.accent } else { p.muted }));
+        });
+    });
+    ui.spacing_mut().slider_width = ui.available_width() - 4.0;
+    let r = ui.add(egui::Slider::new(v, range).show_value(false).step_by(step));
+    if r.double_clicked() {
+        *v = 0.0;
+    }
+    r.on_hover_text("Double-click to reset");
+    ui.add_space(2.0);
+}
+
+fn section(ui: &mut Ui, title: &str, open: bool, body: impl FnOnce(&mut Ui)) {
+    let p = kit::palette(ui.ctx());
+    egui::CollapsingHeader::new(RichText::new(title).strong().size(13.5).color(p.fg)).default_open(open).show(ui, |ui| {
+        ui.add_space(2.0);
+        body(ui);
+        ui.add_space(4.0);
+    });
+}
+
+pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
+    let Some(dev) = s.dev.as_mut() else { return };
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if dev.crop_mode {
+            crop_panel(ui, dev);
+            return;
+        }
+        histogram(ui, dev);
+        ui.add_space(6.0);
+        let e = &mut dev.edit;
+        section(ui, "Basic", true, |ui| {
+            slider(ui, "Temperature", &mut e.temp, -100.0..=100.0, 1.0, 0);
+            slider(ui, "Tint", &mut e.tint, -100.0..=100.0, 1.0, 0);
+            ui.add_space(4.0);
+            slider(ui, "Exposure", &mut e.exposure, -4.0..=4.0, 0.01, 2);
+            slider(ui, "Contrast", &mut e.contrast, -100.0..=100.0, 1.0, 0);
+            slider(ui, "Highlights", &mut e.highlights, -100.0..=100.0, 1.0, 0);
+            slider(ui, "Shadows", &mut e.shadows, -100.0..=100.0, 1.0, 0);
+            slider(ui, "Whites", &mut e.whites, -100.0..=100.0, 1.0, 0);
+            slider(ui, "Blacks", &mut e.blacks, -100.0..=100.0, 1.0, 0);
+        });
+        section(ui, "Color", true, |ui| {
+            ui.checkbox(&mut e.bw, "Black and white");
+            ui.add_space(4.0);
+            ui.add_enabled_ui(!e.bw, |ui| {
+                slider(ui, "Vibrance", &mut e.vibrance, -100.0..=100.0, 1.0, 0);
+                slider(ui, "Saturation", &mut e.saturation, -100.0..=100.0, 1.0, 0);
+            });
+        });
+        section(ui, if e.bw { "Black and white mix" } else { "Color mixer" }, false, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let cols = [(0xE0, 0x52, 0x4A), (0xE8, 0x8A, 0x3A), (0xE6, 0xCC, 0x3C), (0x5C, 0xB8, 0x5C), (0x3C, 0xBE, 0xC0), (0x4A, 0x82, 0xE0), (0x8A, 0x62, 0xD8), (0xD8, 0x56, 0xB0)];
+                for (i, (r, g, b)) in cols.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                    ui.painter().circle_filled(rect.center(), 8.0, Color32::from_rgb(*r, *g, *b));
+                    if dev.band == i {
+                        ui.painter().circle_stroke(rect.center(), 10.5, Stroke::new(2.0, kit::palette(ui.ctx()).fg));
+                    } else if e.hsl[i].iter().any(|v| *v != 0.0) {
+                        ui.painter().circle_filled(rect.center(), 2.5, Color32::WHITE);
+                    }
+                    if resp.on_hover_text(HSL_BANDS[i]).clicked() {
+                        dev.band = i;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            let b = &mut e.hsl[dev.band];
+            ui.label(RichText::new(HSL_BANDS[dev.band]).small().color(kit::palette(ui.ctx()).muted));
+            if !e.bw {
+                slider(ui, "Hue", &mut b[0], -100.0..=100.0, 1.0, 0);
+                slider(ui, "Saturation", &mut b[1], -100.0..=100.0, 1.0, 0);
+            }
+            slider(ui, "Luminance", &mut b[2], -100.0..=100.0, 1.0, 0);
+        });
+        section(ui, "Detail", false, |ui| {
+            slider(ui, "Sharpening", &mut e.sharpen, 0.0..=100.0, 1.0, 0);
+            slider(ui, "Noise reduction", &mut e.noise, 0.0..=100.0, 1.0, 0);
+        });
+        section(ui, "Effects", false, |ui| {
+            slider(ui, "Vignette", &mut e.vignette, -100.0..=100.0, 1.0, 0);
+        });
+        ui.add_space(8.0);
+        let p = kit::palette(ui.ctx());
+        ui.label(RichText::new("Your original file is never changed. Edits are saved with the photo in Glint.").small().color(p.muted));
+    });
+}
+
+fn histogram(ui: &mut Ui, dev: &Dev) {
+    let p = kit::palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 84.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(10), kit::mix(p.window_bg, Color32::BLACK, if p.dark { 0.35 } else { 0.08 }));
+    let Some(h) = &dev.hist else { return };
+    let max = h.iter().flat_map(|c| c.iter()).copied().max().unwrap_or(1).max(1) as f32;
+    let colors = [Color32::from_rgba_unmultiplied(230, 70, 60, 120), Color32::from_rgba_unmultiplied(70, 200, 90, 120), Color32::from_rgba_unmultiplied(70, 120, 235, 120), Color32::from_white_alpha(70)];
+    let inner = rect.shrink2(Vec2::new(8.0, 6.0));
+    let bw = inner.width() / 64.0;
+    for (ci, col) in [3usize, 0, 1, 2].into_iter().enumerate() {
+        let _ = ci;
+        for (i, v) in h[col].iter().enumerate() {
+            let t = (*v as f32 / max).sqrt().min(1.0);
+            if t <= 0.0 {
+                continue;
+            }
+            let x = inner.left() + i as f32 * bw;
+            ui.painter().rect_filled(Rect::from_min_max(Pos2::new(x, inner.bottom() - inner.height() * t), Pos2::new(x + bw + 0.5, inner.bottom())), 0.0, colors[col]);
+        }
+    }
+}
+
+fn crop_panel(ui: &mut Ui, dev: &mut Dev) {
+    let p = kit::palette(ui.ctx());
+    ui.label(kit::display("Crop and straighten", 17.0));
+    ui.add_space(6.0);
+    let size = (dev.canvas.0 as f32, dev.canvas.1 as f32);
+    let canvas_aspect = size.0 / size.1.max(1.0);
+    let mut chosen: Option<Aspect> = None;
+    ui.label(RichText::new("Shape").small().color(p.muted));
+    ui.horizontal_wrapped(|ui| {
+        for (label, a) in [
+            ("Free", Aspect::Free),
+            ("Original", Aspect::Original),
+            ("1:1", Aspect::Fixed(1.0)),
+            ("4:5", Aspect::Fixed(0.8)),
+            ("5:4", Aspect::Fixed(1.25)),
+            ("3:2", Aspect::Fixed(1.5)),
+            ("2:3", Aspect::Fixed(2.0 / 3.0)),
+            ("4:3", Aspect::Fixed(4.0 / 3.0)),
+            ("16:9", Aspect::Fixed(16.0 / 9.0)),
+            ("9:16", Aspect::Fixed(9.0 / 16.0)),
+        ] {
+            if kit::pill_small(ui, dev.aspect == a, label).clicked() {
+                chosen = Some(a);
+            }
+        }
+    });
+    if let Some(a) = chosen {
+        dev.aspect = a;
+        let want = match a {
+            Aspect::Free => None,
+            Aspect::Original => Some(canvas_aspect),
+            Aspect::Fixed(v) => Some(v),
+        };
+        if let Some(w) = want {
+            let within = dev.edit.crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            // Work in picture pixels: fit the shape, then turn back into fractions.
+            let px = [within[0] * size.0, within[1] * size.1, within[2] * size.0, within[3] * size.1];
+            let f = fit_aspect(px, w);
+            dev.edit.crop = Some([f[0] / size.0, f[1] / size.1, f[2] / size.0, f[3] / size.1]);
+        }
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        if kit::icon_button(ui, icons::ARROW_ARC_LEFT, "Turn left").clicked() {
+            dev.edit.rot90 = (dev.edit.rot90 + 3) % 4;
+            dev.edit.crop = None;
+        }
+        if kit::icon_button(ui, icons::ARROW_ARC_RIGHT, "Turn right").clicked() {
+            dev.edit.rot90 = (dev.edit.rot90 + 1) % 4;
+            dev.edit.crop = None;
+        }
+        if kit::icon_button(ui, icons::FLIP_HORIZONTAL, "Mirror left to right").clicked() {
+            dev.edit.flip_h = !dev.edit.flip_h;
+        }
+        if kit::icon_button(ui, icons::FLIP_VERTICAL, "Mirror top to bottom").clicked() {
+            dev.edit.flip_v = !dev.edit.flip_v;
+        }
+        if kit::icon_button(ui, icons::ARROWS_LEFT_RIGHT, "Swap wide and tall").clicked()
+            && let Aspect::Fixed(a) = dev.aspect
+        {
+            dev.aspect = Aspect::Fixed(1.0 / a);
+            let within = dev.edit.crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            let px = [within[0] * size.0, within[1] * size.1, within[2] * size.0, within[3] * size.1];
+            let f = fit_aspect(px, 1.0 / a);
+            dev.edit.crop = Some([f[0] / size.0, f[1] / size.1, f[2] / size.0, f[3] / size.1]);
+        }
+    });
+    ui.add_space(10.0);
+    let before = dev.edit.angle;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Straighten").size(13.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(format!("{:+.1}°", dev.edit.angle)).size(12.5).color(if dev.edit.angle != 0.0 { p.accent } else { p.muted }));
+        });
+    });
+    ui.spacing_mut().slider_width = ui.available_width() - 4.0;
+    let r = ui.add(egui::Slider::new(&mut dev.edit.angle, -45.0..=45.0).show_value(false).step_by(0.1));
+    if r.double_clicked() {
+        dev.edit.angle = 0.0;
+    }
+    if dev.edit.angle != before {
+        // Keep the crop inside the straightened picture unless the person has drawn their own.
+        let old_fit = develop::inscribed_crop(size.0, size.1, before);
+        let own = dev.edit.crop.is_some_and(|c| c.iter().zip(old_fit).any(|(a, b)| (a - b).abs() > 0.01));
+        if dev.edit.angle == 0.0 && !own {
+            dev.edit.crop = None;
+        } else if !own {
+            dev.edit.crop = Some(develop::inscribed_crop(size.0, size.1, dev.edit.angle));
+        }
+    }
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui.button("Reset crop").clicked() {
+            dev.edit.crop = None;
+            dev.edit.angle = 0.0;
+            dev.aspect = Aspect::Free;
+        }
+        if kit::suggested_button(ui, "Done").clicked() {
+            dev.crop_mode = false;
+        }
+    });
+    ui.add_space(8.0);
+    ui.label(RichText::new("Drag the corners or edges. Drag inside to move the crop.").small().color(p.muted));
+    let _ = (Margin::ZERO, widgets::GOLD);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dev::Compare;
+    use glint_core::settings::Paths;
+    use std::sync::atomic::AtomicBool;
+
+    fn frame(ctx: &egui::Context, s: &mut Studio, w: f32) -> (Rect, Rect) {
+        let (mut panel, mut central) = (Rect::NOTHING, Rect::NOTHING);
+        for _ in 0..2 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                if let Some(d) = s.dev.as_mut() {
+                    d.pump(ui.ctx());
+                }
+                egui::Panel::top("bar").exact_size(44.0).show(ui, |ui| show_bar(ui, s));
+                panel = egui::Panel::right("panel").exact_size(316.0).show(ui, |ui| show_panel(ui, s)).response.rect;
+                central = egui::CentralPanel::default().show(ui, |ui| show_canvas(ui, s)).response.rect;
+            });
+            out.textures_delta.clear();
+        }
+        (panel, central)
+    }
+
+    #[test]
+    fn develop_screen_draws_edits_crops_and_saves() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-devui", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        image::RgbImage::from_fn(600, 400, |x, y| image::Rgb([(x / 3) as u8, (y / 2) as u8, 90])).save(root.join("photos/a.png")).unwrap();
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let id = s.photos[0].id;
+        s.apply_action(&ctx, Action::Develop(id));
+        assert!(s.dev.is_some());
+
+        let wait = |ctx: &egui::Context, s: &mut Studio, f: &dyn Fn(&Dev) -> bool| {
+            for _ in 0..200 {
+                frame(ctx, s, 1280.0);
+                if f(s.dev.as_ref().unwrap()) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("develop never got there");
+        };
+        wait(&ctx, &mut s, &|d| d.after.is_some() && d.hist.is_some());
+        let (panel, central) = frame(&ctx, &mut s, 1280.0);
+        assert!((panel.width() - 316.0).abs() < 2.0 && central.max.x <= panel.min.x + 2.0, "panel {panel:?} central {central:?}");
+
+        // A slider change reaches the picture and the undo list.
+        let d = s.dev.as_mut().unwrap();
+        let before_edit = d.edit.clone();
+        d.edit.exposure = 1.2;
+        d.after_ui(&before_edit, false);
+        assert_eq!(d.undo.len(), 1);
+        d.compare = Compare::Split;
+        wait(&ctx, &mut s, &|d| d.before.is_some());
+        frame(&ctx, &mut s, 1280.0);
+
+        // Crop mode draws and accepts a drag-sized crop.
+        let d = s.dev.as_mut().unwrap();
+        d.crop_mode = true;
+        d.edit.crop = Some([0.1, 0.1, 0.5, 0.5]);
+        d.edit.angle = 3.0;
+        wait(&ctx, &mut s, &|d| d.canvas.0 == 600);
+        frame(&ctx, &mut s, 900.0);
+
+        // Saving puts the edit in the catalog and on the grid's photo.
+        s.save_dev(true);
+        let saved = s.catalog.photo(id).unwrap().edit.unwrap();
+        assert_eq!(saved.exposure, 1.2);
+        assert!(s.photo(id).unwrap().edit.is_some());
+        s.apply_action(&ctx, Action::CopyEdit);
+        s.apply_action(&ctx, Action::ResetEdits);
+        assert!(s.catalog.photo(id).unwrap().edit.is_none());
+        s.apply_action(&ctx, Action::PasteEdit);
+        let pasted = s.catalog.photo(id).unwrap().edit.unwrap();
+        assert_eq!(pasted.exposure, 1.2);
+        s.apply_action(&ctx, Action::LeaveDevelop);
+        assert!(s.dev.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

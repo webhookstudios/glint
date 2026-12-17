@@ -1,0 +1,722 @@
+//! The edit stack and the picture pipeline. An [`Edit`] is a small list of settings kept per
+//! photo; [`render`] applies it to a picture without touching the original.
+//!
+//! Order: turn/flip → straighten and crop → white balance and exposure (linear light) →
+//! tone → color (saturation, vibrance, HSL, black & white) → vignette → noise reduction →
+//! sharpening.
+
+use std::sync::OnceLock;
+
+use image::{Rgba, RgbaImage};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub const HSL_BANDS: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"];
+const BAND_CENTERS: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 320.0];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Edit {
+    /// Stops, -5 to 5.
+    pub exposure: f32,
+    // The rest are -100 to 100 unless noted.
+    pub contrast: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub whites: f32,
+    pub blacks: f32,
+    pub temp: f32,
+    pub tint: f32,
+    pub vibrance: f32,
+    pub saturation: f32,
+    pub bw: bool,
+    /// Per color band: hue, saturation, luminance.
+    pub hsl: [[f32; 3]; 8],
+    /// 0 to 100
+    pub sharpen: f32,
+    /// 0 to 100
+    pub noise: f32,
+    pub vignette: f32,
+    /// Crop as x, y, width, height, each 0 to 1 of the turned and straightened picture.
+    pub crop: Option<[f32; 4]>,
+    /// Degrees, -45 to 45; positive turns the picture clockwise.
+    pub angle: f32,
+    /// Quarter turns clockwise, 0 to 3.
+    pub rot90: u8,
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+impl Default for Edit {
+    fn default() -> Self {
+        Self {
+            exposure: 0.0,
+            contrast: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            whites: 0.0,
+            blacks: 0.0,
+            temp: 0.0,
+            tint: 0.0,
+            vibrance: 0.0,
+            saturation: 0.0,
+            bw: false,
+            hsl: [[0.0; 3]; 8],
+            sharpen: 0.0,
+            noise: 0.0,
+            vignette: 0.0,
+            crop: None,
+            angle: 0.0,
+            rot90: 0,
+            flip_h: false,
+            flip_v: false,
+        }
+    }
+}
+
+impl Edit {
+    pub fn is_default(&self) -> bool {
+        *self == Edit::default()
+    }
+
+    pub fn has_geometry(&self) -> bool {
+        self.crop.is_some() || self.angle != 0.0 || self.rot90 % 4 != 0 || self.flip_h || self.flip_v
+    }
+
+    /// Copies this edit's look but takes the turn, straighten and crop from `geometry`.
+    pub fn with_geometry_of(&self, geometry: &Edit) -> Edit {
+        Edit { crop: geometry.crop, angle: geometry.angle, rot90: geometry.rot90, flip_h: geometry.flip_h, flip_v: geometry.flip_v, ..self.clone() }
+    }
+
+    /// The same edit with the look reset, keeping only the turn, straighten and crop.
+    pub fn geometry_only(&self) -> Edit {
+        Edit::default().with_geometry_of(self)
+    }
+
+    /// A short stamp of the settings, used to name cached thumbnails. 0 for "no edit".
+    pub fn stamp(&self) -> u32 {
+        if self.is_default() {
+            return 0;
+        }
+        let json = serde_json::to_string(self).unwrap_or_default();
+        let mut h: u32 = 0x811c9dc5;
+        for b in json.bytes() {
+            h = (h ^ b as u32).wrapping_mul(0x01000193);
+        }
+        h.max(1)
+    }
+}
+
+pub struct Preset {
+    pub name: &'static str,
+    pub edit: fn() -> Edit,
+}
+
+pub fn builtin_presets() -> Vec<Preset> {
+    vec![
+        Preset { name: "Punchy", edit: || Edit { contrast: 28.0, vibrance: 30.0, saturation: 8.0, highlights: -20.0, shadows: 18.0, sharpen: 25.0, ..Default::default() } },
+        Preset { name: "Soft matte", edit: || Edit { contrast: -18.0, blacks: 38.0, highlights: -12.0, saturation: -10.0, temp: 6.0, ..Default::default() } },
+        Preset { name: "Warm glow", edit: || Edit { temp: 28.0, tint: 6.0, exposure: 0.15, highlights: -25.0, shadows: 20.0, vibrance: 20.0, vignette: -18.0, ..Default::default() } },
+        Preset { name: "Cool fade", edit: || Edit { temp: -24.0, tint: -4.0, contrast: -10.0, blacks: 25.0, saturation: -14.0, ..Default::default() } },
+        Preset { name: "Black & white", edit: || Edit { bw: true, contrast: 22.0, highlights: -15.0, shadows: 12.0, sharpen: 20.0, ..Default::default() } },
+        Preset { name: "Deep mono", edit: || Edit { bw: true, contrast: 45.0, blacks: -25.0, whites: 15.0, vignette: -30.0, ..Default::default() } },
+    ]
+}
+
+// ---- color math --------------------------------------------------------------------------------
+
+fn to_linear_lut() -> &'static [f32; 256] {
+    static L: OnceLock<[f32; 256]> = OnceLock::new();
+    L.get_or_init(|| {
+        let mut t = [0.0; 256];
+        for (i, v) in t.iter_mut().enumerate() {
+            let c = i as f32 / 255.0;
+            *v = if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        }
+        t
+    })
+}
+
+const ENC_N: usize = 4096;
+
+fn encode_lut() -> &'static [f32; ENC_N + 1] {
+    static L: OnceLock<[f32; ENC_N + 1]> = OnceLock::new();
+    L.get_or_init(|| {
+        let mut t = [0.0; ENC_N + 1];
+        for (i, v) in t.iter_mut().enumerate() {
+            let c = i as f32 / ENC_N as f32;
+            *v = if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        }
+        t
+    })
+}
+
+#[inline]
+fn encode(lut: &[f32; ENC_N + 1], v: f32) -> f32 {
+    let x = v.clamp(0.0, 1.0) * ENC_N as f32;
+    let i = x as usize;
+    if i >= ENC_N {
+        return lut[ENC_N];
+    }
+    lut[i] + (lut[i + 1] - lut[i]) * (x - i as f32)
+}
+
+#[inline]
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let d = mx - mn;
+    let h = if d <= 1e-6 {
+        0.0
+    } else if mx == r {
+        60.0 * (((g - b) / d).rem_euclid(6.0))
+    } else if mx == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, if mx <= 1e-6 { 0.0 } else { d / mx }, mx)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (r + m, g + m, b + m)
+}
+
+fn band_weights(h: f32) -> [f32; 8] {
+    let mut w = [0.0; 8];
+    for (i, c) in BAND_CENTERS.iter().enumerate() {
+        let mut d = (h - c).abs();
+        if d > 180.0 {
+            d = 360.0 - d;
+        }
+        w[i] = (1.0 - d / 48.0).max(0.0);
+    }
+    w
+}
+
+/// Settings turned into numbers the per-pixel loop can use directly.
+struct Plan {
+    mult: [f32; 3],
+    tone: bool,
+    contrast: f32,
+    hi: f32,
+    sh: f32,
+    wh: f32,
+    bl: f32,
+    sat: f32,
+    vib: f32,
+    bw: bool,
+    hsl: Option<[[f32; 3]; 8]>,
+    vig: f32,
+}
+
+impl Plan {
+    fn new(e: &Edit) -> Self {
+        let ev = 2f32.powf(e.exposure);
+        let t = e.temp / 100.0;
+        let ti = e.tint / 100.0;
+        let mult = [ev * 2f32.powf(0.55 * t + 0.08 * ti), ev * 2f32.powf(-0.35 * ti), ev * 2f32.powf(-0.55 * t + 0.08 * ti)];
+        let hsl_on = e.hsl.iter().any(|b| b.iter().any(|v| *v != 0.0));
+        Self {
+            mult,
+            tone: e.contrast != 0.0 || e.highlights != 0.0 || e.shadows != 0.0 || e.whites != 0.0 || e.blacks != 0.0,
+            contrast: e.contrast / 100.0,
+            hi: e.highlights / 100.0,
+            sh: e.shadows / 100.0,
+            wh: e.whites / 100.0,
+            bl: e.blacks / 100.0,
+            sat: e.saturation / 100.0,
+            vib: e.vibrance / 100.0,
+            bw: e.bw,
+            hsl: hsl_on.then_some(e.hsl),
+            vig: e.vignette / 100.0,
+        }
+    }
+
+    fn tone_curve(&self, p: f32) -> f32 {
+        let mut v = p;
+        v += self.sh * 0.45 * (1.0 - smooth(0.0, 0.6, p)) * smooth(0.0, 0.15, p).max(0.35);
+        v += self.hi * 0.45 * smooth(0.4, 1.0, p);
+        v += self.wh * 0.28 * smooth(0.7, 1.0, p);
+        v += self.bl * 0.28 * (1.0 - smooth(0.0, 0.3, p));
+        let k = self.contrast;
+        if k > 0.0 {
+            v += k * (smooth(0.0, 1.0, v.clamp(0.0, 1.0)) - v);
+        } else if k < 0.0 {
+            v += -k * ((0.5 + (v - 0.5) * 0.45) - v);
+        }
+        v
+    }
+}
+
+#[inline]
+fn pixel(plan: &Plan, lin: &[f32; 256], enc: &[f32; ENC_N + 1], px: [u8; 3], vig_gain: f32) -> [u8; 3] {
+    let mut c = [encode(enc, lin[px[0] as usize] * plan.mult[0]), encode(enc, lin[px[1] as usize] * plan.mult[1]), encode(enc, lin[px[2] as usize] * plan.mult[2])];
+    if plan.tone {
+        let p = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        let p2 = plan.tone_curve(p);
+        if p < 0.03 {
+            for v in &mut c {
+                *v += p2 - p;
+            }
+        } else {
+            let g = (p2 / p).clamp(0.0, 4.0);
+            for v in &mut c {
+                *v *= g;
+            }
+        }
+        for v in &mut c {
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
+    if plan.bw {
+        let mut g = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        if let Some(h) = &plan.hsl {
+            let (hue, s, _) = rgb_to_hsv(c[0], c[1], c[2]);
+            let w = band_weights(hue);
+            let mix: f32 = (0..8).map(|i| w[i] * h[i][2] / 100.0).sum();
+            g = (g * (1.0 + 0.8 * mix * s.max(0.2))).clamp(0.0, 1.0);
+        }
+        c = [g, g, g];
+    } else if plan.sat != 0.0 || plan.vib != 0.0 || plan.hsl.is_some() {
+        let (mut h, mut s, mut v) = rgb_to_hsv(c[0], c[1], c[2]);
+        if let Some(hs) = &plan.hsl {
+            let w = band_weights(h);
+            let (mut dh, mut ds, mut dl) = (0.0, 0.0, 0.0);
+            for i in 0..8 {
+                dh += w[i] * hs[i][0] / 100.0 * 30.0;
+                ds += w[i] * hs[i][1] / 100.0;
+                dl += w[i] * hs[i][2] / 100.0;
+            }
+            h += dh;
+            s = (s * (1.0 + ds)).clamp(0.0, 1.0);
+            v = (v * (1.0 + 0.5 * dl * s.max(0.15))).clamp(0.0, 1.0);
+        }
+        s = (s * (1.0 + plan.sat) * (1.0 + plan.vib * (1.0 - s))).clamp(0.0, 1.0);
+        let (r, g, b) = hsv_to_rgb(h, s, v);
+        c = [r, g, b];
+    }
+    if vig_gain != 1.0 {
+        for v in &mut c {
+            *v *= vig_gain;
+        }
+    }
+    [(c[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8, (c[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8, (c[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
+}
+
+// ---- geometry ----------------------------------------------------------------------------------
+
+/// The largest crop with the picture's own shape that fits inside the picture after it is
+/// straightened by `angle` degrees. x, y, width, height as fractions.
+pub fn inscribed_crop(w: f32, h: f32, angle: f32) -> [f32; 4] {
+    let a = angle.abs().to_radians();
+    let ar = w / h;
+    let s = (1.0 / (a.cos() + a.sin() / ar)).min(1.0 / (a.cos() + a.sin() * ar)).clamp(0.05, 1.0);
+    [(1.0 - s) / 2.0, (1.0 - s) / 2.0, s, s]
+}
+
+/// Size of a picture after turning (quarter turns swap the sides).
+pub fn turned_size(w: u32, h: u32, e: &Edit) -> (u32, u32) {
+    if e.rot90 % 2 == 1 { (h, w) } else { (w, h) }
+}
+
+fn bilinear(img: &RgbaImage, x: f32, y: f32) -> Rgba<u8> {
+    let (w, h) = img.dimensions();
+    let x = x - 0.5;
+    let y = y - 0.5;
+    let x0 = x.floor();
+    let y0 = y.floor();
+    let fx = x - x0;
+    let fy = y - y0;
+    let at = |xx: i32, yy: i32| img.get_pixel(xx.clamp(0, w as i32 - 1) as u32, yy.clamp(0, h as i32 - 1) as u32).0;
+    let (x0, y0) = (x0 as i32, y0 as i32);
+    let (p00, p10, p01, p11) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
+    let mut o = [0u8; 4];
+    for i in 0..4 {
+        let top = p00[i] as f32 * (1.0 - fx) + p10[i] as f32 * fx;
+        let bot = p01[i] as f32 * (1.0 - fx) + p11[i] as f32 * fx;
+        o[i] = (top * (1.0 - fy) + bot * fy + 0.5) as u8;
+    }
+    Rgba(o)
+}
+
+/// Turn, flip, straighten and (when `with_crop`) crop. Corners the straightened picture does not
+/// cover are transparent.
+pub fn geometry(src: &RgbaImage, e: &Edit, with_crop: bool) -> RgbaImage {
+    let mut img = match e.rot90 % 4 {
+        1 => image::imageops::rotate90(src),
+        2 => image::imageops::rotate180(src),
+        3 => image::imageops::rotate270(src),
+        _ => src.clone(),
+    };
+    if e.flip_h {
+        image::imageops::flip_horizontal_in_place(&mut img);
+    }
+    if e.flip_v {
+        image::imageops::flip_vertical_in_place(&mut img);
+    }
+    let crop = if with_crop { e.crop } else { None };
+    if e.angle == 0.0 && crop.is_none() {
+        return img;
+    }
+    let (cw, ch) = (img.width() as f32, img.height() as f32);
+    let [cx, cy, cwf, chf] = crop.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let (px, py, pw, ph) = (cx * cw, cy * ch, (cwf * cw).max(1.0), (chf * ch).max(1.0));
+    let (ow, oh) = (pw.round().max(1.0) as u32, ph.round().max(1.0) as u32);
+    let (sin, cos) = (-e.angle).to_radians().sin_cos();
+    let straight = e.angle != 0.0;
+    let mut out = RgbaImage::new(ow, oh);
+    out.par_chunks_mut(ow as usize * 4).enumerate().for_each(|(oy, row)| {
+        for ox in 0..ow as usize {
+            let x = px + (ox as f32 + 0.5) * pw / ow as f32;
+            let y = py + (oy as f32 + 0.5) * ph / oh as f32;
+            let (sx, sy) = if straight {
+                let (dx, dy) = (x - cw / 2.0, y - ch / 2.0);
+                (cw / 2.0 + dx * cos - dy * sin, ch / 2.0 + dx * sin + dy * cos)
+            } else {
+                (x, y)
+            };
+            let o = if sx < 0.0 || sy < 0.0 || sx >= cw || sy >= ch { Rgba([0, 0, 0, 0]) } else { bilinear(&img, sx, sy) };
+            row[ox * 4..ox * 4 + 4].copy_from_slice(&o.0);
+        }
+    });
+    out
+}
+
+// ---- detail ------------------------------------------------------------------------------------
+
+fn blur(img: &RgbaImage, radius: f32) -> RgbaImage {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let r = radius.ceil().max(1.0) as usize;
+    let sigma = radius.max(0.3);
+    let mut k: Vec<f32> = (0..=2 * r as i32).map(|i| (-((i - r as i32) * (i - r as i32)) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let sum: f32 = k.iter().sum();
+    k.iter_mut().for_each(|v| *v /= sum);
+    let src = img.as_raw();
+    // Horizontal pass into floats, one padded row at a time.
+    let mut tmp = vec![0f32; w * h * 3];
+    tmp.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        let mut pad = vec![0f32; (w + 2 * r) * 3];
+        for x in 0..w + 2 * r {
+            let sx = x.saturating_sub(r).min(w - 1);
+            let i = (y * w + sx) * 4;
+            pad[x * 3] = src[i] as f32;
+            pad[x * 3 + 1] = src[i + 1] as f32;
+            pad[x * 3 + 2] = src[i + 2] as f32;
+        }
+        for (x, out) in row.chunks_exact_mut(3).enumerate() {
+            let win = &pad[x * 3..(x + 2 * r + 1) * 3];
+            let (mut a0, mut a1, mut a2) = (0f32, 0f32, 0f32);
+            for (kv, px) in k.iter().zip(win.chunks_exact(3)) {
+                a0 += px[0] * kv;
+                a1 += px[1] * kv;
+                a2 += px[2] * kv;
+            }
+            out[0] = a0;
+            out[1] = a1;
+            out[2] = a2;
+        }
+    });
+    // Vertical pass: add whole weighted rows, which the compiler can vectorize.
+    let mut out = RgbaImage::new(w as u32, h as u32);
+    out.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        let mut acc = vec![0f32; w * 3];
+        for (j, kv) in k.iter().enumerate() {
+            let yy = (y + j).saturating_sub(r).min(h - 1);
+            for (a, t) in acc.iter_mut().zip(&tmp[yy * w * 3..(yy + 1) * w * 3]) {
+                *a += t * kv;
+            }
+        }
+        for x in 0..w {
+            row[x * 4] = (acc[x * 3] + 0.5) as u8;
+            row[x * 4 + 1] = (acc[x * 3 + 1] + 0.5) as u8;
+            row[x * 4 + 2] = (acc[x * 3 + 2] + 0.5) as u8;
+            row[x * 4 + 3] = src[(y * w + x) * 4 + 3];
+        }
+    });
+    out
+}
+
+fn long_edge_scale(img: &RgbaImage) -> f32 {
+    (img.width().max(img.height()) as f32 / 1800.0).clamp(0.4, 4.0)
+}
+
+fn denoise(img: &mut RgbaImage, amount: f32) {
+    let b = blur(img, (1.2 * long_edge_scale(img)).max(0.8) + amount / 100.0);
+    let a = amount / 100.0 * 0.9;
+    img.par_chunks_mut(4).zip(b.as_raw().par_chunks(4)).for_each(|(p, q)| {
+        let d = ((p[0] as f32 - q[0] as f32).abs() + (p[1] as f32 - q[1] as f32).abs() + (p[2] as f32 - q[2] as f32).abs()) / (3.0 * 255.0);
+        let w = a * (1.0 - smooth(0.02, 0.14, d));
+        for i in 0..3 {
+            p[i] = (p[i] as f32 + (q[i] as f32 - p[i] as f32) * w + 0.5) as u8;
+        }
+    });
+}
+
+fn sharpen(img: &mut RgbaImage, amount: f32) {
+    let b = blur(img, (1.0 * long_edge_scale(img)).clamp(0.7, 3.5));
+    let k = amount / 100.0 * 1.6;
+    img.par_chunks_mut(4).zip(b.as_raw().par_chunks(4)).for_each(|(p, q)| {
+        let d = (p[0] as f32 - q[0] as f32).abs() + (p[1] as f32 - q[1] as f32).abs() + (p[2] as f32 - q[2] as f32).abs();
+        let gate = smooth(2.0, 14.0, d / 3.0);
+        for i in 0..3 {
+            let v = p[i] as f32 + (p[i] as f32 - q[i] as f32) * k * gate;
+            p[i] = v.clamp(0.0, 255.0) as u8;
+        }
+    });
+}
+
+// ---- the pipeline ------------------------------------------------------------------------------
+
+/// Colors, vignette and detail on a picture that is already turned and cropped.
+pub fn color(src: &RgbaImage, e: &Edit) -> RgbaImage {
+    let plan = Plan::new(e);
+    let (w, h) = (src.width() as usize, src.height() as usize);
+    let lin = to_linear_lut();
+    let enc = encode_lut();
+    let mut out = RgbaImage::new(w as u32, h as u32);
+    let vig_lut: Vec<f32> = (0..256).map(|i| 2f32.powf(plan.vig * 1.6 * smooth(0.3, 1.0, i as f32 / 255.0))).collect();
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let norm = (cx * cx + cy * cy).sqrt().max(1.0);
+    out.par_chunks_mut(w * 4).zip(src.as_raw().par_chunks(w * 4)).enumerate().for_each(|(y, (orow, irow))| {
+        for x in 0..w {
+            let i = x * 4;
+            let a = irow[i + 3];
+            if a == 0 {
+                continue;
+            }
+            let vg = if plan.vig != 0.0 {
+                let d = (((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt() / norm).clamp(0.0, 1.0);
+                vig_lut[(d * 255.0) as usize]
+            } else {
+                1.0
+            };
+            let px = pixel(&plan, lin, enc, [irow[i], irow[i + 1], irow[i + 2]], vg);
+            orow[i..i + 4].copy_from_slice(&[px[0], px[1], px[2], a]);
+        }
+    });
+    if e.noise > 0.0 {
+        denoise(&mut out, e.noise);
+    }
+    if e.sharpen > 0.0 {
+        sharpen(&mut out, e.sharpen);
+    }
+    out
+}
+
+/// Everything: turn, straighten, crop, then the look.
+pub fn render(src: &RgbaImage, e: &Edit) -> RgbaImage {
+    if e.is_default() {
+        return src.clone();
+    }
+    let g = geometry(src, e, true);
+    color(&g, e)
+}
+
+/// 64-bin histograms of red, green, blue and brightness.
+pub fn histogram(img: &RgbaImage) -> [[u32; 64]; 4] {
+    let mut hist = [[0u32; 64]; 4];
+    let step = (img.width() as usize * img.height() as usize / 400_000).max(1);
+    for p in img.as_raw().chunks(4).step_by(step) {
+        if p[3] == 0 {
+            continue;
+        }
+        let l = ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000) as usize;
+        hist[0][p[0] as usize >> 2] += 1;
+        hist[1][p[1] as usize >> 2] += 1;
+        hist[2][p[2] as usize >> 2] += 1;
+        hist[3][l.min(255) >> 2] += 1;
+    }
+    hist
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gradient(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 255 / w.max(1)) as u8, (y * 255 / h.max(1)) as u8, 120, 255]))
+    }
+
+    fn mean(img: &RgbaImage) -> f32 {
+        img.as_raw().chunks(4).map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0).sum::<f32>() / (img.width() * img.height()) as f32
+    }
+
+    #[test]
+    fn untouched_edit_changes_nothing_even_through_the_color_pipeline() {
+        let src = gradient(40, 30);
+        assert_eq!(render(&src, &Edit::default()), src);
+        let out = color(&src, &Edit::default());
+        let worst = src.as_raw().iter().zip(out.as_raw()).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+        assert!(worst <= 1, "round trip drifted by {worst}");
+    }
+
+    #[test]
+    fn exposure_moves_brightness_the_right_way() {
+        let src = gradient(40, 30);
+        let base = mean(&src);
+        assert!(mean(&render(&src, &Edit { exposure: 1.0, ..Default::default() })) > base + 15.0);
+        assert!(mean(&render(&src, &Edit { exposure: -1.0, ..Default::default() })) < base - 15.0);
+    }
+
+    #[test]
+    fn shadows_lift_darks_more_than_brights() {
+        let dark = RgbaImage::from_pixel(8, 8, Rgba([30, 30, 30, 255]));
+        let bright = RgbaImage::from_pixel(8, 8, Rgba([230, 230, 230, 255]));
+        let e = Edit { shadows: 80.0, ..Default::default() };
+        let d = render(&dark, &e).get_pixel(0, 0).0[0] as i32 - 30;
+        let b = render(&bright, &e).get_pixel(0, 0).0[0] as i32 - 230;
+        assert!(d > 12, "shadows barely moved darks: {d}");
+        assert!(b.abs() < d / 2, "shadows changed brights too much: {b}");
+    }
+
+    #[test]
+    fn black_and_white_removes_color_and_saturation_slider_works() {
+        let src = RgbaImage::from_pixel(8, 8, Rgba([200, 80, 40, 255]));
+        let g = render(&src, &Edit { bw: true, ..Default::default() });
+        let p = g.get_pixel(1, 1).0;
+        assert!(p[0] == p[1] && p[1] == p[2]);
+        let flat = render(&src, &Edit { saturation: -100.0, ..Default::default() });
+        let p = flat.get_pixel(1, 1).0;
+        assert!((p[0] as i32 - p[2] as i32).abs() <= 2);
+    }
+
+    #[test]
+    fn warm_temperature_pushes_red_over_blue() {
+        let src = RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255]));
+        let p = render(&src, &Edit { temp: 60.0, ..Default::default() }).get_pixel(0, 0).0;
+        assert!(p[0] > p[2] + 20);
+    }
+
+    #[test]
+    fn hsl_blue_band_only_touches_blues() {
+        let blue = RgbaImage::from_pixel(4, 4, Rgba([40, 80, 220, 255]));
+        let red = RgbaImage::from_pixel(4, 4, Rgba([220, 50, 40, 255]));
+        let mut e = Edit::default();
+        e.hsl[5][1] = -100.0;
+        let b = render(&blue, &e).get_pixel(0, 0).0;
+        let r = render(&red, &e).get_pixel(0, 0).0;
+        assert!((b[0] as i32 - b[2] as i32).abs() < 70, "blue not desaturated: {b:?}");
+        assert!((r[0] as i32 - 220).abs() <= 2 && (r[2] as i32 - 40).abs() <= 2, "red changed: {r:?}");
+    }
+
+    #[test]
+    fn turn_flip_and_crop_change_the_shape() {
+        let src = gradient(40, 20);
+        assert_eq!(geometry(&src, &Edit { rot90: 1, ..Default::default() }, true).dimensions(), (20, 40));
+        let f = geometry(&src, &Edit { flip_h: true, ..Default::default() }, true);
+        assert_eq!(f.get_pixel(0, 0), src.get_pixel(39, 0));
+        let c = render(&src, &Edit { crop: Some([0.25, 0.0, 0.5, 1.0]), ..Default::default() });
+        assert_eq!(c.dimensions(), (20, 20));
+        assert_eq!(turned_size(40, 20, &Edit { rot90: 3, ..Default::default() }), (20, 40));
+    }
+
+    #[test]
+    fn straightening_leaves_corners_empty_until_cropped_in() {
+        let src = RgbaImage::from_pixel(100, 60, Rgba([200, 100, 50, 255]));
+        let e = Edit { angle: 10.0, ..Default::default() };
+        assert_eq!(geometry(&src, &e, false).get_pixel(0, 0).0[3], 0);
+        let [x, y, w, h] = inscribed_crop(100.0, 60.0, 10.0);
+        let cropped = geometry(&src, &Edit { crop: Some([x, y, w, h]), ..e }, true);
+        assert!(cropped.pixels().all(|p| p.0[3] == 255), "inscribed crop still shows empty corners");
+        assert!((w / h * 100.0 / 60.0 - 100.0 / 60.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn detail_tools_keep_size_and_do_something() {
+        let src = gradient(64, 48);
+        let s = render(&src, &Edit { sharpen: 80.0, noise: 50.0, vignette: -60.0, ..Default::default() });
+        assert_eq!(s.dimensions(), src.dimensions());
+        assert!(s.get_pixel(0, 0).0[0] < src.get_pixel(0, 0).0[0].max(1) + 1);
+        let v = render(&RgbaImage::from_pixel(40, 40, Rgba([160, 160, 160, 255])), &Edit { vignette: -80.0, ..Default::default() });
+        assert!(v.get_pixel(0, 0).0[0] + 20 < v.get_pixel(20, 20).0[0]);
+    }
+
+    #[test]
+    fn edits_survive_saving_and_get_stable_stamps() {
+        let e = Edit { exposure: 0.7, crop: Some([0.1, 0.1, 0.8, 0.8]), ..Default::default() };
+        let json = serde_json::to_string(&e).unwrap();
+        assert_eq!(serde_json::from_str::<Edit>(&json).unwrap(), e);
+        assert_eq!(serde_json::from_str::<Edit>("{\"exposure\":1.5}").unwrap().exposure, 1.5);
+        assert_eq!(Edit::default().stamp(), 0);
+        assert_eq!(e.stamp(), e.clone().stamp());
+        assert_ne!(e.stamp(), Edit { exposure: 0.8, ..e.clone() }.stamp());
+        assert!(builtin_presets().iter().all(|p| !(p.edit)().is_default()));
+    }
+
+    #[test]
+    fn histogram_counts_pixels() {
+        let h = histogram(&RgbaImage::from_pixel(10, 10, Rgba([255, 0, 0, 255])));
+        assert_eq!((h[0][63], h[1][0], h[2][0]), (100, 100, 100));
+    }
+
+    // Timing depends on the machine's load, so it only runs when asked: cargo test --release -- --ignored
+    #[test]
+    #[ignore]
+    fn a_half_size_draft_is_fast_enough_to_follow_a_slider() {
+        let src = gradient(900, 600);
+        let mut e = Edit { exposure: 0.4, contrast: 20.0, highlights: -30.0, shadows: 30.0, vibrance: 25.0, sharpen: 40.0, noise: 30.0, vignette: -20.0, angle: 2.0, crop: Some([0.05, 0.05, 0.9, 0.9]), ..Default::default() };
+        e.hsl[0][1] = 20.0;
+        let t = std::time::Instant::now();
+        for _ in 0..3 {
+            render(&src, &e);
+        }
+        let ms = t.elapsed().as_millis() / 3;
+        println!("full render of 900x600: {ms} ms");
+        assert!(ms < 150, "too slow: {ms} ms");
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+    #[test]
+    #[ignore]
+    fn stages() {
+        let src = RgbaImage::from_fn(900, 600, |x, y| Rgba([(x / 4) as u8, (y / 3) as u8, 90, 255]));
+        let t = |name: &str, f: &dyn Fn()| {
+            let s = std::time::Instant::now();
+            for _ in 0..3 {
+                f();
+            }
+            println!("{name}: {} ms", s.elapsed().as_millis() / 3);
+        };
+        t("geometry straighten+crop", &|| {
+            geometry(&src, &Edit { angle: 2.0, crop: Some([0.05, 0.05, 0.9, 0.9]), ..Default::default() }, true);
+        });
+        t("color basic", &|| {
+            color(&src, &Edit { exposure: 0.4, contrast: 20.0, highlights: -30.0, shadows: 30.0, ..Default::default() });
+        });
+        t("color vibrance+hsl", &|| {
+            let mut e = Edit { vibrance: 25.0, ..Default::default() };
+            e.hsl[0][1] = 20.0;
+            color(&src, &e);
+        });
+        t("vignette", &|| {
+            color(&src, &Edit { vignette: -20.0, ..Default::default() });
+        });
+        t("noise", &|| {
+            color(&src, &Edit { noise: 30.0, ..Default::default() });
+        });
+        t("sharpen", &|| {
+            color(&src, &Edit { sharpen: 40.0, ..Default::default() });
+        });
+    }
+}

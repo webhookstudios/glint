@@ -6,7 +6,7 @@ use egui::{Key, KeyboardShortcut, Margin, Modifiers, Stroke, Ui};
 use sedge_kit::{self as kit};
 
 use crate::state::{Action, Studio};
-use crate::{chrome, info, library, viewer};
+use crate::{chrome, develop_ui, info, library, viewer};
 
 pub const APP_ID: &str = "io.github.webhookstudios.Glint";
 
@@ -55,6 +55,25 @@ impl GlintApp {
             if typing {
                 return;
             }
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::C)) {
+                acts.push(Action::CopyEdit);
+            }
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::V)) {
+                acts.push(Action::PasteEdit);
+            }
+            if let Some(d) = s.dev.as_mut() {
+                if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::Z)) || i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Y)) {
+                    d.redo();
+                } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Z)) {
+                    d.undo();
+                }
+                if i.key_pressed(Key::Backslash) {
+                    d.compare = if d.compare == crate::dev::Compare::Off { crate::dev::Compare::Before } else { crate::dev::Compare::Off };
+                }
+                if i.key_pressed(Key::C) && !i.modifiers.command {
+                    d.crop_mode = !d.crop_mode;
+                }
+            }
             if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::A)) {
                 acts.push(Action::SelectAll);
             }
@@ -69,6 +88,11 @@ impl GlintApp {
             for (k, l) in [(Key::Num6, 1), (Key::Num7, 2), (Key::Num8, 3), (Key::Num9, 4)] {
                 if i.key_pressed(k) {
                     acts.push(Action::Label(l));
+                }
+            }
+            if i.key_pressed(Key::D) && s.dev.is_none() {
+                if let Some(id) = s.viewer.or(s.active) {
+                    acts.push(Action::Develop(id));
                 }
             }
             if i.key_pressed(Key::P) {
@@ -135,6 +159,12 @@ impl GlintApp {
                 s.confirm_remove = None;
             } else if s.dialog.is_some() {
                 s.dialog = None;
+            } else if s.dev.as_ref().is_some_and(|d| d.crop_mode) {
+                if let Some(d) = s.dev.as_mut() {
+                    d.crop_mode = false;
+                }
+            } else if s.dev.is_some() {
+                acts.push(Action::LeaveDevelop);
             } else if s.viewer.is_some() {
                 acts.push(Action::CloseViewer);
             } else {
@@ -158,6 +188,13 @@ impl eframe::App for GlintApp {
         self.apply_theme(&ctx);
         self.studio.loader.pump(&ctx);
         self.studio.poll_import();
+        if self.studio.viewer.is_none() {
+            self.studio.dev = None;
+        }
+        if let Some(d) = self.studio.dev.as_mut() {
+            d.pump(&ctx);
+        }
+        let dev_before = self.studio.dev.as_ref().map(|d| d.edit.clone());
         self.handle_drops(&ctx);
         self.handle_keys(&ctx);
         let p = kit::palette(&ctx);
@@ -170,11 +207,19 @@ impl eframe::App for GlintApp {
             .exact_size(30.0)
             .frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(12, 2)).stroke(Stroke::new(1.0, p.line)))
             .show(ui, |ui| chrome::show_status(ui, &mut self.studio));
-        egui::Panel::left("sidebar")
-            .exact_size(236.0)
-            .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(10, 8)).stroke(Stroke::new(1.0, p.line)))
-            .show(ui, |ui| library::show_sidebar(ui, &mut self.studio));
-        if self.studio.settings.show_info {
+        let developing = self.studio.dev.is_some();
+        if !developing {
+            egui::Panel::left("sidebar")
+                .exact_size(236.0)
+                .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(10, 8)).stroke(Stroke::new(1.0, p.line)))
+                .show(ui, |ui| library::show_sidebar(ui, &mut self.studio));
+        }
+        if developing {
+            egui::Panel::right("develop")
+                .exact_size(316.0)
+                .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(12, 10)).stroke(Stroke::new(1.0, p.line)))
+                .show(ui, |ui| develop_ui::show_panel(ui, &mut self.studio));
+        } else if self.studio.settings.show_info {
             egui::Panel::right("info")
                 .exact_size(304.0)
                 .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(12, 10)).stroke(Stroke::new(1.0, p.line)))
@@ -199,13 +244,22 @@ impl eframe::App for GlintApp {
 
         chrome::show_dialogs(&ctx, &mut self.studio);
         chrome::toast(&ctx, &mut self.studio);
+        if let (Some(before), Some(d)) = (dev_before, self.studio.dev.as_mut()) {
+            let down = ctx.input(|i| i.pointer.any_down());
+            d.after_ui(&before, down);
+        }
         for a in std::mem::take(&mut self.studio.actions) {
             self.studio.apply_action(&ctx, a);
+        }
+        self.studio.save_dev(false);
+        if self.studio.dev.as_ref().is_some_and(|d| d.dirty()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(520));
         }
         let _ = self.focus_search;
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.studio.save_dev(true);
         self.studio.settings.save(&self.studio.paths.config);
     }
 }

@@ -156,6 +156,11 @@ fn shortcuts(ui: &mut Ui) {
         ("Color label", "6 red · 7 yellow · 8 green · 9 blue"),
         ("Select all", "Ctrl+A"),
         ("Remove from Glint", "Delete"),
+        ("Edit the photo", "D"),
+        ("Crop and straighten", "C (while editing)"),
+        ("Before and after", "\\ (while editing)"),
+        ("Undo and redo", "Ctrl+Z, Ctrl+Shift+Z"),
+        ("Copy and paste settings", "Ctrl+Shift+C, Ctrl+Shift+V"),
         ("Show or hide details", "I"),
         ("Focus the search", "Ctrl+F"),
     ];

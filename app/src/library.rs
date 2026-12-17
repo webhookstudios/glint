@@ -370,6 +370,9 @@ fn cell_ui(ui: &mut Ui, s: &mut Studio, photo: &Photo, rect: Rect, mods: egui::M
         painter.circle_filled(Pos2::new(rect.right() - 13.0, rect.top() + 13.0), 5.5, c);
         painter.circle_stroke(Pos2::new(rect.right() - 13.0, rect.top() + 13.0), 5.5, Stroke::new(1.0, Color32::from_black_alpha(100)));
     }
+    if photo.edit.is_some() {
+        painter.text(Pos2::new(rect.right() - 34.0, rect.top() + 13.0), Align2::CENTER_CENTER, icons::SLIDERS_HORIZONTAL, FontId::proportional(14.0), p.accent);
+    }
     if photo.raw {
         let r = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.bottom() - 46.0), Vec2::new(32.0, 16.0));
         painter.rect_filled(r, CornerRadius::same(5), Color32::from_black_alpha(140));
@@ -392,6 +395,22 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
     let n = s.targets().len();
     if ui.button(format!("{}  Open", icons::ARROWS_OUT_SIMPLE)).clicked() {
         s.actions.push(Action::Open(photo.id));
+        ui.close();
+    }
+    if ui.button(format!("{}  Edit", icons::SLIDERS_HORIZONTAL)).clicked() {
+        s.actions.push(Action::Develop(photo.id));
+        ui.close();
+    }
+    if ui.button(format!("{}  Copy settings", icons::COPY)).clicked() {
+        s.actions.push(Action::CopyEdit);
+        ui.close();
+    }
+    if s.clip.is_some() && ui.button(format!("{}  Paste settings", icons::CLIPBOARD_TEXT)).clicked() {
+        s.actions.push(Action::PasteEdit);
+        ui.close();
+    }
+    if photo.edit.is_some() && ui.button(format!("{}  Reset edits", icons::ARROW_U_UP_LEFT)).clicked() {
+        s.actions.push(Action::ResetEdits);
         ui.close();
     }
     ui.menu_button(format!("{}  Add to album", icons::STACK), |ui| {

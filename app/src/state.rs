@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
+use glint_core::develop::Edit;
 use glint_core::import::{self, Progress, Summary};
 use glint_core::settings::{Paths, Settings};
 use glint_core::{Catalog, Filter, Photo, Scope, Sort};
 
+use crate::dev::Dev;
 use crate::loader::Loader;
 use crate::widgets::plural;
 
@@ -36,6 +38,12 @@ pub enum Action {
     DeleteAlbum(i64),
     RenameAlbum(i64, String),
     SelectAll,
+    /// Open a photo in Develop.
+    Develop(i64),
+    LeaveDevelop,
+    CopyEdit,
+    PasteEdit,
+    ResetEdits,
     Quit,
 }
 
@@ -88,11 +96,19 @@ pub struct Studio {
     /// Columns in the grid as last drawn (for the arrow keys).
     pub cols: usize,
     pub scroll_to: Option<i64>,
+    /// The photo open in Develop (always the one open in the viewer).
+    pub dev: Option<Dev>,
+    /// Copied settings.
+    pub clip: Option<Edit>,
+    pub user_presets: Vec<(String, Edit)>,
 }
 
 impl Studio {
     pub fn new(ctx: &egui::Context) -> Self {
-        let paths = Paths::get();
+        Self::with_paths(ctx, Paths::get())
+    }
+
+    pub fn with_paths(ctx: &egui::Context, paths: Paths) -> Self {
         let settings = Settings::load(&paths.config);
         let catalog = Catalog::open(&paths.catalog_file()).or_else(|_| Catalog::open_memory()).expect("catalog");
         let filter = Filter { sort: Sort::from_key(&settings.sort), ..Default::default() };
@@ -122,9 +138,47 @@ impl Studio {
             actions: Vec::new(),
             cols: 4,
             scroll_to: None,
+            dev: None,
+            clip: None,
+            user_presets: Vec::new(),
         };
+        s.user_presets = std::fs::read_to_string(s.paths.config.join("presets.json")).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         s.refresh();
         s
+    }
+
+    pub fn save_presets(&self) {
+        let _ = std::fs::create_dir_all(&self.paths.config);
+        if let Ok(j) = serde_json::to_string_pretty(&self.user_presets) {
+            let _ = std::fs::write(self.paths.config.join("presets.json"), j);
+        }
+    }
+
+    /// Writes the open edit into the catalog (after a short pause, unless `force`), and makes
+    /// the grid and viewer pictures draw again with it.
+    pub fn save_dev(&mut self, force: bool) {
+        let Some(dev) = &mut self.dev else { return };
+        if !dev.dirty() || (!force && dev.last_change.elapsed() < Duration::from_millis(500)) {
+            return;
+        }
+        let (id, edit) = (dev.id, dev.edit.clone());
+        dev.saved = edit.clone();
+        self.store_edit(&[id], &edit);
+    }
+
+    fn store_edit(&mut self, ids: &[i64], edit: &Edit) {
+        self.catalog.set_edit(ids, edit);
+        for id in ids {
+            if let Some(i) = self.index_of(*id) {
+                self.photos[i].edit = (!edit.is_default()).then(|| edit.clone());
+            }
+        }
+        self.loader.forget(ids);
+    }
+
+    fn open_dev(&mut self, ctx: &egui::Context, id: i64) {
+        self.save_dev(true);
+        self.dev = self.photo(id).map(|p| Dev::open(ctx, p));
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -309,6 +363,8 @@ impl Studio {
                 self.scroll_to = Some(id);
             }
             Action::CloseViewer => {
+                self.save_dev(true);
+                self.dev = None;
                 if let Some(v) = self.viewer.take() {
                     self.scroll_to = Some(v);
                 }
@@ -319,7 +375,57 @@ impl Studio {
                     let id = self.photos[n].id;
                     self.viewer = Some(id);
                     self.select_only(id);
+                    if self.dev.is_some() {
+                        self.open_dev(ctx, id);
+                    }
                 }
+            }
+            Action::Develop(id) => {
+                self.select_only(id);
+                self.viewer = Some(id);
+                self.scroll_to = Some(id);
+                self.open_dev(ctx, id);
+            }
+            Action::LeaveDevelop => {
+                self.save_dev(true);
+                self.dev = None;
+            }
+            Action::CopyEdit => {
+                let src = self.dev.as_ref().map(|d| d.edit.clone()).or_else(|| self.active.and_then(|a| self.photo(a)).map(|p| p.edit.clone().unwrap_or_default()));
+                if let Some(e) = src {
+                    self.clip = Some(e);
+                    self.say("Settings copied");
+                }
+            }
+            Action::PasteEdit => {
+                if let Some(clip) = self.clip.clone() {
+                    let ids = self.targets();
+                    for id in &ids {
+                        let cur = self.photo(*id).and_then(|p| p.edit.clone()).unwrap_or_default();
+                        let e = clip.with_geometry_of(&cur);
+                        self.store_edit(&[*id], &e);
+                    }
+                    if let (Some(d), Some(v)) = (self.dev.as_mut(), self.viewer) {
+                        if ids.contains(&v) {
+                            d.edit = clip.with_geometry_of(&d.edit);
+                            d.saved = d.edit.clone();
+                        }
+                    }
+                    self.say(format!("Pasted settings on {}", plural(ids.len(), "photo", "photos")));
+                } else {
+                    self.say("Copy settings from a photo first");
+                }
+            }
+            Action::ResetEdits => {
+                let ids = self.targets();
+                self.store_edit(&ids, &Edit::default());
+                if let (Some(d), Some(v)) = (self.dev.as_mut(), self.viewer)
+                    && ids.contains(&v)
+                {
+                    d.edit = Edit::default();
+                    d.saved = Edit::default();
+                }
+                self.say(format!("Reset {}", plural(ids.len(), "photo", "photos")));
             }
             Action::Rate(r) => self.edit(|c, ids| c.set_rating(ids, r)),
             Action::Flag(f) => self.edit(|c, ids| c.set_flag(ids, f)),

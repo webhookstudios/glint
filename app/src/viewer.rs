@@ -18,6 +18,15 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
     let photo = s.photos[idx].clone();
     let total = s.photos.len();
 
+    if s.dev.is_some() {
+        egui::Panel::top("develop-bar")
+            .exact_size(44.0)
+            .frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(10, 4)).stroke(egui::Stroke::new(1.0, p.line)))
+            .show(ui, |ui| crate::develop_ui::show_bar(ui, s));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(p.view_bg)).show(ui, |ui| crate::develop_ui::show_canvas(ui, s));
+        return;
+    }
+
     egui::Panel::top("viewer-bar")
         .exact_size(44.0)
         .frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(10, 4)).stroke(egui::Stroke::new(1.0, p.line)))
@@ -29,6 +38,9 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
                 ui.label(RichText::new(&photo.name).strong());
                 ui.label(RichText::new(format!("{} of {}", idx + 1, total)).small().color(p.muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if kit::icon_button(ui, icons::SLIDERS_HORIZONTAL, "Edit this photo (D)").clicked() {
+                        s.actions.push(Action::Develop(photo.id));
+                    }
                     let on = s.settings.show_info;
                     if kit::icon_button(ui, icons::SIDEBAR_SIMPLE, if on { "Hide details (I)" } else { "Show details (I)" }).clicked() {
                         s.settings.show_info = !on;

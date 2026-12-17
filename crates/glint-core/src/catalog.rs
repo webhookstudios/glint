@@ -35,6 +35,8 @@ pub struct Photo {
     pub label: u8,
     pub raw: bool,
     pub batch: i64,
+    /// The saved edit, if the photo has one.
+    pub edit: Option<crate::develop::Edit>,
 }
 
 impl Photo {
@@ -100,7 +102,7 @@ pub struct Catalog {
     db: Connection,
 }
 
-const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch";
+const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,(SELECT json FROM edits WHERE photo_id=photos.id)";
 
 fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
     let lat: Option<f64> = r.get(17)?;
@@ -129,6 +131,7 @@ fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
         label: r.get::<_, i64>(21)? as u8,
         raw: r.get::<_, i64>(22)? != 0,
         batch: r.get(23)?,
+        edit: r.get::<_, Option<String>>(24)?.and_then(|j| serde_json::from_str(&j).ok()),
     })
 }
 
@@ -160,6 +163,9 @@ impl Catalog {
                raw INTEGER NOT NULL DEFAULT 0, batch INTEGER NOT NULL DEFAULT 0);
              CREATE INDEX IF NOT EXISTS photos_taken ON photos(taken);
              CREATE INDEX IF NOT EXISTS photos_folder ON photos(folder);
+             CREATE TABLE IF NOT EXISTS edits(
+               photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+               json TEXT NOT NULL, updated INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS albums(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
              CREATE TABLE IF NOT EXISTS album_photos(
                album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
@@ -278,6 +284,24 @@ impl Catalog {
 
     pub fn set_label(&self, ids: &[i64], label: u8) {
         self.set_column("label", ids, label.min(5) as i64);
+    }
+
+    /// Saves a photo's edit (an untouched edit removes it).
+    pub fn set_edit(&self, ids: &[i64], edit: &crate::develop::Edit) {
+        if edit.is_default() {
+            if let Ok(mut st) = self.db.prepare("DELETE FROM edits WHERE photo_id=?1") {
+                for id in ids {
+                    let _ = st.execute([id]);
+                }
+            }
+            return;
+        }
+        let json = serde_json::to_string(edit).unwrap_or_default();
+        if let Ok(mut st) = self.db.prepare("INSERT INTO edits(photo_id,json,updated) VALUES(?1,?2,?3) ON CONFLICT(photo_id) DO UPDATE SET json=?2, updated=?3") {
+            for id in ids {
+                let _ = st.execute(params![id, json, crate::now()]);
+            }
+        }
     }
 
     /// Takes photos out of the catalog. The files on disk are not touched.
@@ -403,6 +427,23 @@ mod tests {
         assert_eq!(c.query(&Filter { picked_only: true, ..Default::default() }).len(), 1);
         c.set_label(&ids[1..2], 3);
         assert_eq!(c.query(&Filter { label: Some(3), ..Default::default() }).len(), 1);
+    }
+
+    #[test]
+    fn edits_are_saved_loaded_and_cleared() {
+        use crate::develop::Edit;
+        let c = sample();
+        let id = c.query(&Filter::default())[0].id;
+        assert!(c.photo(id).unwrap().edit.is_none());
+        c.set_edit(&[id], &Edit { exposure: 1.0, ..Default::default() });
+        assert_eq!(c.photo(id).unwrap().edit.unwrap().exposure, 1.0);
+        c.set_edit(&[id], &Edit { exposure: 2.0, ..Default::default() });
+        assert_eq!(c.photo(id).unwrap().edit.unwrap().exposure, 2.0);
+        c.set_edit(&[id], &Edit::default());
+        assert!(c.photo(id).unwrap().edit.is_none());
+        c.set_edit(&[id], &Edit { vignette: 5.0, ..Default::default() });
+        c.remove(&[id]);
+        assert_eq!(c.count(), 2);
     }
 
     #[test]
