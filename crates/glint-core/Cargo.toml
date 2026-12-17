@@ -16,3 +16,4 @@ kamadak-exif = "0.6"
 walkdir = "2"
 craft-raw = { git = "https://github.com/storytold/craft-libs", rev = "a9949872bd91ecf6bcec4e86339e3f50ad007fb9" }
 heic-decoder = "0.1"
+ab_glyph = "0.2.33"
