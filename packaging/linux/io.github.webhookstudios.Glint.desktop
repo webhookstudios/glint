@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Glint
+GenericName=Photo Library and Editor
+Comment=Sort, fix and finish your photos
+Exec=glint %F
+Icon=io.github.webhookstudios.Glint
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.webhookstudios.Glint
+Categories=Graphics;Photography;RasterGraphics;2DGraphics;
+Keywords=sedge;photo;photos;picture;library;catalog;edit;develop;raw;jpeg;
+MimeType=image/jpeg;image/png;image/webp;image/tiff;

@@ -1,0 +1,5 @@
+/target
+/dist
+*.deb
+/.devshim
+/packaging/icon-options

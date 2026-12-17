@@ -1,0 +1,184 @@
+//! Window furniture: the top bar, the status bar, dialogs and the toast.
+
+use std::time::Instant;
+
+use egui::{CornerRadius, Margin, RichText, Stroke, Ui, Vec2};
+use sedge_kit::{self as kit, icons};
+
+use crate::state::{Action, Dialog, Studio};
+use crate::widgets::plural;
+
+pub fn show_header(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.label(kit::display("Glint", 22.0));
+        ui.add_space(14.0);
+        let mut changed = false;
+        egui::Frame::new().fill(kit::mix(p.window_bg, p.fg, if p.dark { 0.07 } else { 0.05 })).corner_radius(CornerRadius::same(10)).inner_margin(Margin::symmetric(8, 0)).show(ui, |ui| {
+            ui.label(RichText::new(icons::MAGNIFYING_GLASS).color(p.muted));
+            let r = ui.add(egui::TextEdit::singleline(&mut s.filter.text).hint_text("Search name, camera, folder").frame(egui::Frame::NONE).desired_width(260.0));
+            changed = r.changed();
+            if !s.filter.text.is_empty() && kit::icon_button_sized(ui, icons::X, "Clear search", 13.0, true, None).clicked() {
+                s.filter.text.clear();
+                changed = true;
+            }
+        });
+        if changed {
+            s.viewer = None;
+            s.refresh();
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let menu = kit::icon_button(ui, icons::LIST, "Menu");
+            egui::Popup::menu(&menu).show(|ui| {
+                if kit::theme_picker(ui, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
+                    s.settings.save(&s.paths.config);
+                }
+                ui.separator();
+                if ui.button(format!("{}  Import a folder…", icons::FOLDER_PLUS)).clicked() {
+                    s.actions.push(Action::PickFolder);
+                    ui.close();
+                }
+                if ui.button(format!("{}  Import photos…", icons::IMAGE)).clicked() {
+                    s.actions.push(Action::PickFiles);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("{}  Keyboard shortcuts", icons::KEYBOARD)).clicked() {
+                    s.dialog = Some(Dialog::Shortcuts);
+                    ui.close();
+                }
+                if ui.button(format!("{}  About Glint", icons::INFO)).clicked() {
+                    s.dialog = Some(Dialog::About);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(format!("{}  Quit", icons::SIGN_OUT)).clicked() {
+                    s.actions.push(Action::Quit);
+                    ui.close();
+                }
+            });
+            let on = s.settings.show_info;
+            if kit::icon_button(ui, icons::SIDEBAR_SIMPLE, if on { "Hide details (I)" } else { "Show details (I)" }).clicked() {
+                s.settings.show_info = !on;
+            }
+            if kit::icon_button(ui, icons::FOLDER_PLUS, "Import a folder (Ctrl+I)").clicked() {
+                s.actions.push(Action::PickFolder);
+            }
+        });
+    });
+}
+
+pub fn show_status(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    ui.horizontal_centered(|ui| {
+        if let Some(job) = &s.import {
+            let pr = &job.progress;
+            let frac = if pr.total > 0 { pr.done as f32 / pr.total as f32 } else { 0.0 };
+            ui.add(egui::ProgressBar::new(frac).desired_width(180.0).desired_height(8.0).corner_radius(4));
+            ui.label(RichText::new(format!("Importing {} · {} of {}", job.name, pr.done, pr.total)).small().color(p.muted));
+            if kit::icon_button_sized(ui, icons::X, "Stop importing", 13.0, true, None).clicked() {
+                s.actions.push(Action::CancelImport);
+            }
+        } else {
+            let sel = s.selected.len();
+            let text = if sel > 0 { format!("{} selected", sel) } else { plural(s.photos.len(), "photo", "photos") };
+            ui.label(RichText::new(text).small().color(p.muted));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().slider_width = 110.0;
+            let r = ui.add(egui::Slider::new(&mut s.settings.thumb, 110.0..=320.0).show_value(false));
+            r.on_hover_text("Thumbnail size");
+            ui.label(RichText::new(icons::SQUARES_FOUR).color(p.muted));
+        });
+    });
+}
+
+pub fn show_dialogs(ctx: &egui::Context, s: &mut Studio) {
+    let p = kit::palette(ctx);
+    let frame = || {
+        egui::Frame::window(&ctx.global_style()).fill(p.popover_bg).stroke(Stroke::new(1.0, p.line)).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(20))
+    };
+    if let Some(d) = &s.dialog {
+        let (title, about) = match d {
+            Dialog::About => ("About Glint", true),
+            Dialog::Shortcuts => ("Keyboard shortcuts", false),
+        };
+        let mut open = true;
+        egui::Window::new(title).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).default_width(400.0).frame(frame()).show(ctx, |ui| {
+            if about {
+                ui.vertical_centered(|ui| {
+                    ui.label(kit::display("Glint", 30.0));
+                    ui.label(RichText::new(format!("Version {}", glint_core::VERSION)).color(p.muted));
+                    ui.add_space(8.0);
+                    ui.label("Sort, fix and finish your photos.");
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Your originals are never changed. Glint keeps its list of photos, ratings and albums in its own file.").small().color(p.muted));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Part of the Sedge family of webhookstudios apps. MIT license. Fonts: Young Serif and Public Sans (OFL). Icons: Phosphor (MIT).").small().color(p.muted));
+                });
+            } else {
+                shortcuts(ui);
+            }
+        });
+        if !open {
+            s.dialog = None;
+        }
+    }
+    if let Some(ids) = &s.confirm_remove {
+        let n = ids.len();
+        egui::Window::new("Remove from Glint?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).default_width(380.0).frame(frame()).show(ctx, |ui| {
+            ui.label(format!("Remove {} from your library?", plural(n, "photo", "photos")));
+            ui.label(RichText::new("The files stay on your computer. Ratings and album places for them are forgotten.").small().color(p.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if kit::suggested_button(ui, "Remove").clicked() {
+                    s.actions.push(Action::ConfirmRemove);
+                }
+                if ui.button("Cancel").clicked() {
+                    s.confirm_remove = None;
+                }
+            });
+        });
+    }
+}
+
+fn shortcuts(ui: &mut Ui) {
+    let p = kit::palette(ui.ctx());
+    let rows: &[(&str, &str)] = &[
+        ("Import a folder", "Ctrl+I"),
+        ("Open the selected photo", "Enter or double-click"),
+        ("Back to the grid", "Esc"),
+        ("Move between photos", "Arrow keys"),
+        ("Rate", "1 – 5, and 0 to clear"),
+        ("Pick, reject, clear", "P, X, U"),
+        ("Color label", "6 red · 7 yellow · 8 green · 9 blue"),
+        ("Select all", "Ctrl+A"),
+        ("Remove from Glint", "Delete"),
+        ("Show or hide details", "I"),
+        ("Focus the search", "Ctrl+F"),
+    ];
+    egui::Grid::new("shortcuts").num_columns(2).spacing([20.0, 7.0]).show(ui, |ui| {
+        for (a, b) in rows {
+            ui.label(*a);
+            ui.label(RichText::new(*b).color(p.muted));
+            ui.end_row();
+        }
+    });
+}
+
+pub fn toast(ctx: &egui::Context, s: &mut Studio) {
+    if s.toast.as_ref().is_some_and(|t| Instant::now() > t.until) {
+        s.toast = None;
+    }
+    let Some(t) = &s.toast else { return };
+    ctx.request_repaint_after(t.until.saturating_duration_since(Instant::now()));
+    let p = kit::palette(ctx);
+    let text = t.text.clone();
+    egui::Area::new(egui::Id::unique("glint-toast")).anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -44.0)).show(ctx, |ui| {
+        egui::Frame::new().fill(p.popover_bg).stroke(Stroke::new(1.0, p.accent)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+            ui.label(RichText::new(text).strong());
+        });
+    });
+}

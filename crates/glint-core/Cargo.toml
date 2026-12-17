@@ -1,0 +1,16 @@
+[package]
+name = "glint-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Catalog, import and thumbnail engine for Glint"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+rayon.workspace = true
+dirs.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+kamadak-exif = "0.6"
+walkdir = "2"

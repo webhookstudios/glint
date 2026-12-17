@@ -1,0 +1,21 @@
+[package]
+name = "glint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Photo library and editor for Windows, Mac, and Linux"
+
+[dependencies]
+glint-core = { path = "../crates/glint-core" }
+sedge-kit = { path = "../crates/sedge-kit" }
+egui.workspace = true
+egui-phosphor.workspace = true
+eframe.workspace = true
+winit.workspace = true
+serde_json.workspace = true
+rfd.workspace = true
+open.workspace = true
+image.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

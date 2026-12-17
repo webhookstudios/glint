@@ -1,0 +1,465 @@
+//! The library screen: sidebar, filter bar and the photo grid.
+
+use std::collections::HashSet;
+
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
+use glint_core::{Photo, Scope, Sort};
+use sedge_kit::{self as kit, icons};
+
+use crate::state::{Action, Studio};
+use crate::widgets::{self, GOLD, LABELS};
+
+const GAP: f32 = 8.0;
+const HEADER_H: f32 = 40.0;
+
+// ---- sidebar -----------------------------------------------------------------------------------
+
+fn nav_row(ui: &mut Ui, selected: bool, icon: &str, label: &str, count: Option<i64>) -> egui::Response {
+    let p = kit::palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), p.accent_bg);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover);
+    }
+    let fg = if selected { p.accent_fg } else { p.fg };
+    ui.painter().text(rect.left_center() + Vec2::new(10.0, 0.0), Align2::LEFT_CENTER, icon, FontId::proportional(16.0), fg);
+    let text_right = rect.right() - if count.is_some() { 44.0 } else { 8.0 };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), fg);
+    let clip = Rect::from_min_max(rect.min, Pos2::new(text_right, rect.max.y));
+    ui.painter().with_clip_rect(clip).galley(Pos2::new(rect.left() + 36.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    if let Some(n) = count {
+        let c = if selected { p.accent_fg } else { p.muted };
+        ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, n.to_string(), FontId::proportional(12.0), c);
+    }
+    resp
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    let p = kit::palette(ui.ctx());
+    ui.add_space(10.0);
+    ui.label(RichText::new(text.to_uppercase()).size(11.0).strong().color(p.muted));
+    ui.add_space(2.0);
+}
+
+pub fn show_sidebar(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let scope = s.filter.scope.clone();
+        if nav_row(ui, scope == Scope::All, icons::IMAGES, "All photos", Some(s.total)).clicked() {
+            s.actions.push(Action::SetScope(Scope::All));
+        }
+        if s.total > 0 && nav_row(ui, scope == Scope::LastImport, icons::CLOCK_COUNTER_CLOCKWISE, "Last import", None).clicked() {
+            s.actions.push(Action::SetScope(Scope::LastImport));
+        }
+
+        if !s.years.is_empty() {
+            heading(ui, "Dates");
+            for (y, n) in s.years.clone() {
+                if nav_row(ui, scope == Scope::Year(y), icons::CALENDAR_BLANK, &y.to_string(), Some(n)).clicked() {
+                    s.actions.push(Action::SetScope(Scope::Year(y)));
+                }
+            }
+        }
+
+        heading(ui, "Albums");
+        let mut commit: Option<String> = None;
+        let mut cancel = false;
+        if let Some(name) = &mut s.new_album {
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(name).hint_text("Album name").desired_width(ui.available_width() - 4.0));
+                r.request_focus();
+                if r.lost_focus() {
+                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        commit = Some(name.clone());
+                    } else {
+                        cancel = true;
+                    }
+                }
+            });
+        }
+        if let Some(n) = commit {
+            s.new_album = None;
+            s.actions.push(Action::NewAlbumWith(n));
+        } else if cancel {
+            s.new_album = None;
+        }
+        for (id, name, n) in s.albums.clone() {
+            if s.rename_album.as_ref().is_some_and(|r| r.0 == id) {
+                let mut done = None;
+                if let Some((_, text)) = &mut s.rename_album {
+                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 4.0));
+                    r.request_focus();
+                    if r.lost_focus() {
+                        done = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)).then(|| text.clone()));
+                    }
+                }
+                if let Some(d) = done {
+                    s.rename_album = None;
+                    if let Some(t) = d {
+                        s.actions.push(Action::RenameAlbum(id, t));
+                    }
+                }
+                continue;
+            }
+            let resp = nav_row(ui, scope == Scope::Album(id), icons::STACK, &name, Some(n));
+            if resp.clicked() {
+                s.actions.push(Action::SetScope(Scope::Album(id)));
+            }
+            resp.context_menu(|ui| {
+                if ui.button(format!("{}  Rename", icons::PENCIL_SIMPLE)).clicked() {
+                    s.rename_album = Some((id, name.clone()));
+                    ui.close();
+                }
+                if ui.button(format!("{}  Delete album", icons::TRASH)).clicked() {
+                    s.actions.push(Action::DeleteAlbum(id));
+                    ui.close();
+                }
+            });
+        }
+        if s.new_album.is_none() && ui.add(egui::Button::new(RichText::new(format!("{}  New album", icons::PLUS)).color(p.muted)).frame(false)).clicked() {
+            s.new_album = Some(String::new());
+        }
+
+        if !s.folders.is_empty() {
+            heading(ui, "Folders");
+            for (dir, n) in s.folders.clone() {
+                let name = std::path::Path::new(&dir).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.clone());
+                let resp = nav_row(ui, scope == Scope::Folder(dir.clone()), icons::FOLDER_SIMPLE, &name, Some(n)).on_hover_text(&dir);
+                if resp.clicked() {
+                    s.actions.push(Action::SetScope(Scope::Folder(dir)));
+                }
+            }
+        }
+    });
+}
+
+// ---- filter bar --------------------------------------------------------------------------------
+
+pub fn show_filter_bar(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    let mut changed = false;
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for n in 1..=5u8 {
+            let on = s.filter.min_rating >= n;
+            let (fam, c) = if on { (widgets::fill_family(), GOLD) } else { (egui::FontFamily::Proportional, kit::mix(p.fg, p.window_bg, 0.5)) };
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, icons::STAR, FontId::new(17.0, fam), c);
+            if resp.on_hover_text(format!("Show {n} star{} and up", if n == 1 { "" } else { "s" })).clicked() {
+                s.filter.min_rating = if s.filter.min_rating == n { 0 } else { n };
+                changed = true;
+            }
+        }
+        ui.add_space(8.0);
+        let picked = s.filter.picked_only;
+        if toggle(ui, icons::FLAG, "Picked photos only", picked).clicked() {
+            s.filter.picked_only = !picked;
+            s.filter.rejected_only = false;
+            changed = true;
+        }
+        let rej = s.filter.rejected_only;
+        if toggle(ui, icons::PROHIBIT, "Rejected photos", rej).clicked() {
+            s.filter.rejected_only = !rej;
+            s.filter.picked_only = false;
+            changed = true;
+        }
+        ui.add_space(8.0);
+        for (i, (name, c)) in LABELS.iter().enumerate() {
+            let n = i as u8 + 1;
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+            ui.painter().circle_filled(rect.center(), 7.0, *c);
+            if s.filter.label == Some(n) {
+                ui.painter().circle_stroke(rect.center(), 10.0, Stroke::new(2.0, p.fg));
+            }
+            if resp.on_hover_text(format!("{name} label")).clicked() {
+                s.filter.label = if s.filter.label == Some(n) { None } else { Some(n) };
+                changed = true;
+            }
+        }
+        if filtering(s) && kit::icon_button_sized(ui, icons::X, "Clear filters", 15.0, true, None).clicked() {
+            s.filter.min_rating = 0;
+            s.filter.picked_only = false;
+            s.filter.rejected_only = false;
+            s.filter.label = None;
+            s.filter.text.clear();
+            changed = true;
+        }
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let resp = kit::icon_button(ui, icons::ARROWS_DOWN_UP, "Sort");
+            egui::Popup::menu(&resp).show(|ui| {
+                for (sort, label) in [(Sort::Newest, "Newest first"), (Sort::Oldest, "Oldest first"), (Sort::Name, "Name"), (Sort::Rating, "Rating")] {
+                    if ui.selectable_label(s.filter.sort == sort, label).clicked() {
+                        s.set_sort(sort);
+                        ui.close();
+                    }
+                }
+            });
+            ui.label(RichText::new(widgets::plural(s.photos.len(), "photo", "photos")).small().color(p.muted));
+        });
+    });
+    if changed {
+        s.refresh();
+    }
+}
+
+fn filtering(s: &Studio) -> bool {
+    s.filter.min_rating > 0 || s.filter.picked_only || s.filter.rejected_only || s.filter.label.is_some() || !s.filter.text.is_empty()
+}
+
+fn toggle(ui: &mut Ui, icon: &str, tip: &str, on: bool) -> egui::Response {
+    let p = kit::palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    if on {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), p.accent_bg);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(17.0), if on { p.accent_fg } else { p.fg });
+    resp.on_hover_text(tip)
+}
+
+// ---- grid --------------------------------------------------------------------------------------
+
+enum Row {
+    Heading(String),
+    Cells(usize, usize),
+}
+
+fn month_key(p: &Photo) -> i64 {
+    if p.taken <= 0 {
+        return -1;
+    }
+    let (y, m, _) = glint_core::meta::civil_from_secs(p.taken);
+    y * 12 + m as i64
+}
+
+fn build_rows(photos: &[Photo], cols: usize, grouped: bool) -> Vec<(Row, f32)> {
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < photos.len() {
+        let mut end = (i + cols).min(photos.len());
+        if grouped {
+            let key = month_key(&photos[i]);
+            if i == 0 || month_key(&photos[i - 1]) != key {
+                rows.push((Row::Heading(widgets::month_heading(photos[i].taken)), HEADER_H));
+            }
+            // A row never crosses into the next month.
+            if let Some(off) = photos[i..end].iter().position(|p| month_key(p) != key) {
+                end = i + off;
+            }
+        }
+        rows.push((Row::Cells(i, end), 0.0));
+        i = end;
+    }
+    rows
+}
+
+pub fn show_grid(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    if s.photos.is_empty() {
+        empty(ui, s);
+        return;
+    }
+    let width = ui.available_width() - 14.0;
+    let target = s.settings.thumb.clamp(96.0, 360.0);
+    let cols = (((width + GAP) / (target + GAP)).floor() as usize).max(1);
+    let cell = ((width - GAP * (cols as f32 - 1.0)) / cols as f32).floor();
+    s.cols = cols;
+    let grouped = matches!(s.filter.sort, Sort::Newest | Sort::Oldest);
+    let rows = build_rows(&s.photos, cols, grouped);
+    let mut offsets = Vec::with_capacity(rows.len());
+    let mut y = 0.0;
+    for (_, h) in &rows {
+        offsets.push(y);
+        y += if *h > 0.0 { *h } else { cell + GAP };
+    }
+    let total_h = y + 12.0;
+
+    // Where to scroll to (a photo's row).
+    let mut want_rect: Option<(f32, f32)> = None;
+    if let Some(id) = s.scroll_to.take()
+        && let Some(idx) = s.index_of(id)
+        && let Some(r) = rows.iter().position(|(r, _)| matches!(r, Row::Cells(a, b) if (*a..*b).contains(&idx)))
+    {
+        want_rect = Some((offsets[r], cell));
+    }
+
+    let mut visible: HashSet<i64> = HashSet::new();
+    let mods = ui.input(|i| i.modifiers);
+    let area = egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_source(egui::containers::scroll_area::ScrollSource::ALL);
+    area.show_viewport(ui, |ui, viewport| {
+        let (full, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), total_h), Sense::hover());
+        let top = full.min;
+        if let Some((y, h)) = want_rect {
+            ui.scroll_to_rect(Rect::from_min_size(Pos2::new(full.left(), top.y + y), Vec2::new(10.0, h)), None);
+        }
+        let from = offsets.partition_point(|o| *o < viewport.min.y - cell - GAP).saturating_sub(1);
+        for (ri, (row, h)) in rows.iter().enumerate().skip(from) {
+            let ry = offsets[ri];
+            if ry > viewport.max.y {
+                break;
+            }
+            match row {
+                Row::Heading(text) => {
+                    let pos = Pos2::new(full.left() + 4.0, top.y + ry + HEADER_H - 10.0);
+                    ui.painter().text(pos, Align2::LEFT_BOTTOM, text, FontId::new(18.0, kit::display_family()), p.fg);
+                    let _ = h;
+                }
+                Row::Cells(a, b) => {
+                    for (k, idx) in (*a..*b).enumerate() {
+                        let rect = Rect::from_min_size(Pos2::new(full.left() + k as f32 * (cell + GAP), top.y + ry), Vec2::splat(cell));
+                        let photo = s.photos[idx].clone();
+                        visible.insert(photo.id);
+                        cell_ui(ui, s, &photo, rect, mods);
+                    }
+                }
+            }
+        }
+    });
+    s.loader.tidy(&visible, &HashSet::new());
+}
+
+fn cell_ui(ui: &mut Ui, s: &mut Studio, photo: &Photo, rect: Rect, mods: egui::Modifiers) {
+    let p = kit::palette(ui.ctx());
+    let selected = s.selected.contains(&photo.id);
+    let resp = ui.interact(rect, ui.scope_id().with(("cell", photo.id)), Sense::click());
+    let painter = ui.painter();
+    let bg = if selected { kit::mix(p.card_bg, p.accent_bg, 0.35) } else { p.card_bg };
+    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    let inner = rect.shrink(5.0);
+    let (w, h) = photo.shown_size();
+    let aspect = if w > 0 && h > 0 { w as f32 / h as f32 } else { 1.5 };
+    let tint = if photo.flag < 0 { Color32::from_white_alpha(90) } else { Color32::WHITE };
+    match s.loader.thumb(photo) {
+        Some(Some(tex)) => {
+            let ta = tex.resolution()[0] as f32 / tex.resolution()[1].max(1) as f32;
+            let size = if ta >= 1.0 { Vec2::new(inner.width(), inner.width() / ta) } else { Vec2::new(inner.height() * ta, inner.height()) };
+            let size = Vec2::new(size.x.min(inner.width()), size.y.min(inner.height()));
+            let r = Rect::from_center_size(inner.center(), size);
+            painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+        }
+        Some(None) => {
+            painter.text(inner.center(), Align2::CENTER_CENTER, icons::IMAGE_BROKEN, FontId::proportional(28.0), p.muted);
+        }
+        None => {
+            let size = if aspect >= 1.0 { Vec2::new(inner.width(), inner.width() / aspect) } else { Vec2::new(inner.height() * aspect, inner.height()) };
+            painter.rect_filled(Rect::from_center_size(inner.center(), size), CornerRadius::same(4), kit::mix(p.card_bg, p.fg, 0.06));
+        }
+    }
+    if selected {
+        painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(2.5, p.accent), egui::StrokeKind::Inside);
+    } else if resp.hovered() {
+        painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, p.muted), egui::StrokeKind::Inside);
+    }
+    // Small marks over the picture.
+    if photo.rating > 0 || resp.hovered() {
+        let scrim = Rect::from_min_max(Pos2::new(rect.left() + 4.0, rect.bottom() - 24.0), Pos2::new(rect.right() - 4.0, rect.bottom() - 4.0));
+        painter.rect_filled(scrim, CornerRadius::same(6), Color32::from_black_alpha(120));
+        widgets::paint_stars(ui, Pos2::new(scrim.left() + 6.0, scrim.center().y), photo.rating, 11.0, GOLD, Color32::from_white_alpha(110));
+    }
+    let painter = ui.painter();
+    if photo.flag > 0 {
+        painter.text(Pos2::new(rect.left() + 8.0, rect.top() + 8.0), Align2::LEFT_TOP, icons::FLAG, FontId::new(15.0, widgets::fill_family()), GOLD);
+    } else if photo.flag < 0 {
+        painter.text(Pos2::new(rect.left() + 8.0, rect.top() + 8.0), Align2::LEFT_TOP, icons::PROHIBIT, FontId::proportional(15.0), Color32::from_rgb(0xD9, 0x5A, 0x52));
+    }
+    if let Some(c) = widgets::label_color(photo.label) {
+        painter.circle_filled(Pos2::new(rect.right() - 13.0, rect.top() + 13.0), 5.5, c);
+        painter.circle_stroke(Pos2::new(rect.right() - 13.0, rect.top() + 13.0), 5.5, Stroke::new(1.0, Color32::from_black_alpha(100)));
+    }
+    if photo.raw {
+        let r = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.bottom() - 46.0), Vec2::new(32.0, 16.0));
+        painter.rect_filled(r, CornerRadius::same(5), Color32::from_black_alpha(140));
+        painter.text(r.center(), Align2::CENTER_CENTER, "RAW", FontId::proportional(10.0), Color32::WHITE);
+    }
+
+    if resp.clicked() {
+        s.click_select(photo.id, mods);
+    }
+    if resp.secondary_clicked() && !s.selected.contains(&photo.id) {
+        s.select_only(photo.id);
+    }
+    if resp.double_clicked() {
+        s.actions.push(Action::Open(photo.id));
+    }
+    resp.context_menu(|ui| context_menu(ui, s, photo));
+}
+
+fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
+    let n = s.targets().len();
+    if ui.button(format!("{}  Open", icons::ARROWS_OUT_SIMPLE)).clicked() {
+        s.actions.push(Action::Open(photo.id));
+        ui.close();
+    }
+    ui.menu_button(format!("{}  Add to album", icons::STACK), |ui| {
+        for (id, name, _) in s.albums.clone() {
+            if ui.button(&name).clicked() {
+                s.actions.push(Action::AddToAlbum(id));
+                ui.close();
+            }
+        }
+        if !s.albums.is_empty() {
+            ui.separator();
+        }
+        if ui.button(format!("{}  New album…", icons::PLUS)).clicked() {
+            s.new_album = Some(String::new());
+            ui.close();
+        }
+    });
+    if let Scope::Album(a) = s.filter.scope
+        && ui.button(format!("{}  Remove from this album", icons::MINUS_CIRCLE)).clicked()
+    {
+        s.actions.push(Action::RemoveFromAlbum(a));
+        ui.close();
+    }
+    ui.menu_button(format!("{}  Rating", icons::STAR), |ui| {
+        for r in 0..=5u8 {
+            let text = if r == 0 { "No stars".to_string() } else { "★".repeat(r as usize) };
+            if ui.button(text).clicked() {
+                s.actions.push(Action::Rate(r));
+                ui.close();
+            }
+        }
+    });
+    if ui.button(format!("{}  Show in folder", icons::FOLDER_OPEN)).clicked() {
+        s.actions.push(Action::Reveal(photo.id));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button(format!("{}  Remove {} from Glint…", icons::TRASH, widgets::plural(n, "photo", "photos"))).clicked() {
+        s.actions.push(Action::AskRemove);
+        ui.close();
+    }
+}
+
+fn empty(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.28).max(30.0));
+        if s.total == 0 {
+            ui.label(RichText::new(icons::IMAGES).size(54.0).color(p.accent));
+            ui.add_space(6.0);
+            ui.label(kit::display("Bring in your photos", 26.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new("Choose a folder, or drop one here. Glint reads your photos but never changes the originals.").color(p.muted));
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() / 2.0 - 120.0).max(0.0));
+                if kit::suggested_button(ui, &format!("{}  Import a folder", icons::FOLDER_PLUS)).clicked() {
+                    s.actions.push(Action::PickFolder);
+                }
+                if ui.button(format!("{}  Pick photos", icons::IMAGE)).clicked() {
+                    s.actions.push(Action::PickFiles);
+                }
+            });
+        } else {
+            ui.label(RichText::new(icons::FUNNEL).size(40.0).color(p.muted));
+            ui.add_space(4.0);
+            ui.label(kit::display("Nothing here", 22.0));
+            ui.label(RichText::new("No photos match. Try clearing the filters or the search.").color(p.muted));
+        }
+    });
+}

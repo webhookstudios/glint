@@ -1,0 +1,416 @@
+//! Everything the window knows: the catalog, what is shown, what is selected, and the actions
+//! the screens ask for.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use glint_core::import::{self, Progress, Summary};
+use glint_core::settings::{Paths, Settings};
+use glint_core::{Catalog, Filter, Photo, Scope, Sort};
+
+use crate::loader::Loader;
+use crate::widgets::plural;
+
+pub enum Action {
+    PickFolder,
+    PickFiles,
+    Import(PathBuf),
+    CancelImport,
+    SetScope(Scope),
+    Open(i64),
+    CloseViewer,
+    Step(i32),
+    Rate(u8),
+    Flag(i8),
+    Label(u8),
+    AddToAlbum(i64),
+    NewAlbumWith(String),
+    RemoveFromAlbum(i64),
+    AskRemove,
+    ConfirmRemove,
+    Reveal(i64),
+    DeleteAlbum(i64),
+    RenameAlbum(i64, String),
+    SelectAll,
+    Quit,
+}
+
+pub enum Dialog {
+    About,
+    Shortcuts,
+}
+
+pub struct Toast {
+    pub text: String,
+    pub until: Instant,
+}
+
+enum ImportMsg {
+    Progress(Progress),
+    Done(Result<Summary, String>),
+}
+
+pub struct ImportJob {
+    rx: Receiver<ImportMsg>,
+    cancel: Arc<AtomicBool>,
+    pub progress: Progress,
+    pub name: String,
+}
+
+pub struct Studio {
+    pub paths: Paths,
+    pub settings: Settings,
+    pub catalog: Catalog,
+    pub filter: Filter,
+    pub photos: Vec<Photo>,
+    pub selected: HashSet<i64>,
+    pub anchor: Option<i64>,
+    /// The photo the info panel shows.
+    pub active: Option<i64>,
+    pub viewer: Option<i64>,
+    pub total: i64,
+    pub folders: Vec<(String, i64)>,
+    pub years: Vec<(i64, i64)>,
+    pub albums: Vec<(i64, String, i64)>,
+    pub loader: Loader,
+    pub import: Option<ImportJob>,
+    pub toast: Option<Toast>,
+    pub dialog: Option<Dialog>,
+    pub confirm_remove: Option<Vec<i64>>,
+    pub new_album: Option<String>,
+    pub rename_album: Option<(i64, String)>,
+    pub look: (String, String, String, bool),
+    pub actions: Vec<Action>,
+    /// Columns in the grid as last drawn (for the arrow keys).
+    pub cols: usize,
+    pub scroll_to: Option<i64>,
+}
+
+impl Studio {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let paths = Paths::get();
+        let settings = Settings::load(&paths.config);
+        let catalog = Catalog::open(&paths.catalog_file()).or_else(|_| Catalog::open_memory()).expect("catalog");
+        let filter = Filter { sort: Sort::from_key(&settings.sort), ..Default::default() };
+        let loader = Loader::new(ctx, paths.cache.clone());
+        let mut s = Self {
+            paths,
+            settings,
+            catalog,
+            filter,
+            photos: Vec::new(),
+            selected: HashSet::new(),
+            anchor: None,
+            active: None,
+            viewer: None,
+            total: 0,
+            folders: Vec::new(),
+            years: Vec::new(),
+            albums: Vec::new(),
+            loader,
+            import: None,
+            toast: None,
+            dialog: None,
+            confirm_remove: None,
+            new_album: None,
+            rename_album: None,
+            look: Default::default(),
+            actions: Vec::new(),
+            cols: 4,
+            scroll_to: None,
+        };
+        s.refresh();
+        s
+    }
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(4) });
+    }
+
+    /// Reads the catalog again: the photos shown and the sidebar lists.
+    pub fn refresh(&mut self) {
+        self.photos = self.catalog.query(&self.filter);
+        self.total = self.catalog.count();
+        self.folders = self.catalog.folders();
+        self.years = self.catalog.years();
+        self.albums = self.catalog.albums();
+        let ids: HashSet<i64> = self.photos.iter().map(|p| p.id).collect();
+        self.selected.retain(|id| ids.contains(id));
+        if self.active.is_some_and(|a| !ids.contains(&a)) {
+            self.active = self.selected.iter().next().copied();
+        }
+        if self.anchor.is_some_and(|a| !ids.contains(&a)) {
+            self.anchor = None;
+        }
+    }
+
+    pub fn index_of(&self, id: i64) -> Option<usize> {
+        self.photos.iter().position(|p| p.id == id)
+    }
+
+    pub fn photo(&self, id: i64) -> Option<&Photo> {
+        self.index_of(id).map(|i| &self.photos[i])
+    }
+
+    /// Photos the keys and menus act on: the selection, or the photo open in the viewer.
+    pub fn targets(&self) -> Vec<i64> {
+        if let Some(v) = self.viewer {
+            return vec![v];
+        }
+        let mut ids: Vec<i64> = self.photos.iter().filter(|p| self.selected.contains(&p.id)).map(|p| p.id).collect();
+        if ids.is_empty()
+            && let Some(a) = self.active
+        {
+            ids.push(a);
+        }
+        ids
+    }
+
+    pub fn select_only(&mut self, id: i64) {
+        self.selected.clear();
+        self.selected.insert(id);
+        self.anchor = Some(id);
+        self.active = Some(id);
+    }
+
+    /// A click on a cell: plain, with Ctrl/Cmd to toggle, or with Shift to select a range.
+    pub fn click_select(&mut self, id: i64, mods: egui::Modifiers) {
+        if mods.shift
+            && let (Some(a), Some(b)) = (self.anchor.and_then(|a| self.index_of(a)), self.index_of(id))
+        {
+            let (lo, hi) = (a.min(b), a.max(b));
+            if !mods.command {
+                self.selected.clear();
+            }
+            for p in &self.photos[lo..=hi] {
+                self.selected.insert(p.id);
+            }
+            self.active = Some(id);
+        } else if mods.command {
+            if !self.selected.remove(&id) {
+                self.selected.insert(id);
+            }
+            self.anchor = Some(id);
+            self.active = Some(id);
+        } else {
+            self.select_only(id);
+        }
+    }
+
+    pub fn set_sort(&mut self, sort: Sort) {
+        self.filter.sort = sort;
+        self.settings.sort = sort.key().into();
+        self.settings.save(&self.paths.config);
+        self.refresh();
+    }
+
+    pub fn set_scope(&mut self, scope: Scope) {
+        self.filter.scope = scope;
+        self.viewer = None;
+        self.refresh();
+        self.scroll_to = self.photos.first().map(|p| p.id);
+    }
+
+    fn start_import(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.import.is_some() {
+            self.say("An import is already running");
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (db, cancel2, ctx2, root) = (self.paths.catalog_file(), cancel.clone(), ctx.clone(), path.clone());
+        std::thread::spawn(move || {
+            let r = import::import_path(&db, &root, &cancel2, |p| {
+                let _ = tx.send(ImportMsg::Progress(p));
+                ctx2.request_repaint();
+            });
+            let _ = tx.send(ImportMsg::Done(r));
+            ctx2.request_repaint();
+        });
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned());
+        self.settings.last_import_dir = path.parent().unwrap_or(&path).to_string_lossy().into_owned();
+        self.import = Some(ImportJob { rx, cancel, progress: Progress::default(), name });
+    }
+
+    /// Takes news from a running import. Call once per frame.
+    pub fn poll_import(&mut self) {
+        let Some(job) = &mut self.import else { return };
+        let mut finished = None;
+        while let Ok(m) = job.rx.try_recv() {
+            match m {
+                ImportMsg::Progress(p) => job.progress = p,
+                ImportMsg::Done(r) => finished = Some(r),
+            }
+        }
+        let live = job.progress.added;
+        if let Some(r) = finished {
+            self.import = None;
+            match r {
+                Ok(s) => {
+                    let mut text = if s.added == 0 { "No new photos found".to_string() } else { format!("Added {}", plural(s.added, "photo", "photos")) };
+                    if s.known > 0 {
+                        text += &format!(" · {} already in your library", s.known);
+                    }
+                    if s.failed > 0 {
+                        text += &format!(" · {} could not be read", s.failed);
+                    }
+                    if s.cancelled {
+                        text += " · stopped early";
+                    }
+                    self.say(text);
+                    if s.added > 0 {
+                        self.filter.scope = Scope::LastImport;
+                        self.filter.text.clear();
+                    }
+                }
+                Err(e) => self.say(format!("Import failed: {e}")),
+            }
+            self.refresh();
+            self.scroll_to = self.photos.first().map(|p| p.id);
+        } else if live > 0 && self.total != self.catalog.count() && live % 48 == 0 {
+            self.refresh();
+        }
+    }
+
+    pub fn apply_action(&mut self, ctx: &egui::Context, a: Action) {
+        match a {
+            Action::PickFolder => {
+                let mut d = rfd::FileDialog::new().set_title("Choose a folder of photos");
+                if !self.settings.last_import_dir.is_empty() {
+                    d = d.set_directory(&self.settings.last_import_dir);
+                }
+                if let Some(p) = d.pick_folder() {
+                    self.start_import(ctx, p);
+                }
+            }
+            Action::PickFiles => {
+                let mut d = rfd::FileDialog::new().set_title("Choose photos").add_filter("Photos", &glint_core::PICTURE_EXTS.iter().chain(glint_core::RAW_EXTS).copied().collect::<Vec<_>>());
+                if !self.settings.last_import_dir.is_empty() {
+                    d = d.set_directory(&self.settings.last_import_dir);
+                }
+                for p in d.pick_files().unwrap_or_default() {
+                    self.start_import(ctx, p);
+                }
+            }
+            Action::Import(p) => self.start_import(ctx, p),
+            Action::CancelImport => {
+                if let Some(j) = &self.import {
+                    j.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            Action::SetScope(s) => self.set_scope(s),
+            Action::Open(id) => {
+                self.select_only(id);
+                self.viewer = Some(id);
+                self.scroll_to = Some(id);
+            }
+            Action::CloseViewer => {
+                if let Some(v) = self.viewer.take() {
+                    self.scroll_to = Some(v);
+                }
+            }
+            Action::Step(d) => {
+                if let Some(i) = self.viewer.and_then(|v| self.index_of(v)) {
+                    let n = (i as i32 + d).clamp(0, self.photos.len() as i32 - 1) as usize;
+                    let id = self.photos[n].id;
+                    self.viewer = Some(id);
+                    self.select_only(id);
+                }
+            }
+            Action::Rate(r) => self.edit(|c, ids| c.set_rating(ids, r)),
+            Action::Flag(f) => self.edit(|c, ids| c.set_flag(ids, f)),
+            Action::Label(l) => self.edit(|c, ids| c.set_label(ids, l)),
+            Action::AddToAlbum(album) => {
+                let ids = self.targets();
+                self.catalog.add_to_album(album, &ids);
+                let name = self.albums.iter().find(|a| a.0 == album).map(|a| a.1.clone()).unwrap_or_default();
+                self.say(format!("Added {} to {name}", plural(ids.len(), "photo", "photos")));
+                self.refresh();
+            }
+            Action::NewAlbumWith(name) => {
+                if let Some(album) = self.catalog.create_album(&name) {
+                    let ids = self.targets();
+                    if !ids.is_empty() {
+                        self.catalog.add_to_album(album, &ids);
+                    }
+                    self.say(format!("Album “{}” ready", name.trim()));
+                    self.refresh();
+                }
+            }
+            Action::RemoveFromAlbum(album) => {
+                let ids = self.targets();
+                self.catalog.remove_from_album(album, &ids);
+                self.refresh();
+            }
+            Action::AskRemove => {
+                let ids = self.targets();
+                if !ids.is_empty() {
+                    self.confirm_remove = Some(ids);
+                }
+            }
+            Action::ConfirmRemove => {
+                if let Some(ids) = self.confirm_remove.take() {
+                    let next = self.neighbor_after(&ids);
+                    self.catalog.remove(&ids);
+                    self.loader.forget(&ids);
+                    self.say(format!("Removed {} from Glint. The files are still on your computer.", plural(ids.len(), "photo", "photos")));
+                    self.refresh_keeping_viewer(next);
+                }
+            }
+            Action::Reveal(id) => {
+                if let Some(p) = self.photo(id).and_then(|p| std::path::Path::new(&p.path).parent().map(|d| d.to_path_buf())) {
+                    let _ = open::that_detached(p);
+                }
+            }
+            Action::DeleteAlbum(id) => {
+                self.catalog.delete_album(id);
+                if self.filter.scope == Scope::Album(id) {
+                    self.filter.scope = Scope::All;
+                }
+                self.refresh();
+            }
+            Action::RenameAlbum(id, name) => {
+                if !self.catalog.rename_album(id, &name) {
+                    self.say("That name is already used or empty");
+                }
+                self.refresh();
+            }
+            Action::SelectAll => {
+                self.selected = self.photos.iter().map(|p| p.id).collect();
+                self.active = self.photos.first().map(|p| p.id);
+            }
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    /// The first photo after the given ones that stays in the list (for moving on in the viewer).
+    fn neighbor_after(&self, ids: &[i64]) -> Option<i64> {
+        let i = self.viewer.and_then(|v| self.index_of(v))?;
+        self.photos[i + 1..].iter().chain(self.photos[..i].iter().rev()).map(|p| p.id).find(|id| !ids.contains(id))
+    }
+
+    fn refresh_keeping_viewer(&mut self, next: Option<i64>) {
+        self.refresh();
+        if self.viewer.is_some_and(|v| self.index_of(v).is_none()) {
+            self.viewer = next.filter(|n| self.index_of(*n).is_some());
+            if let Some(v) = self.viewer {
+                self.select_only(v);
+            }
+        }
+    }
+
+    fn edit(&mut self, f: impl FnOnce(&Catalog, &[i64])) {
+        let ids = self.targets();
+        if ids.is_empty() {
+            return;
+        }
+        // A rejected photo may drop out of the list; if it was open, move on to the next one.
+        let next = self.neighbor_after(&ids);
+        f(&self.catalog, &ids);
+        self.refresh_keeping_viewer(next);
+    }
+}

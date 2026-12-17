@@ -1,0 +1,78 @@
+//! Where Glint keeps its files, and the few settings it remembers.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug)]
+pub struct Paths {
+    /// settings.json
+    pub config: PathBuf,
+    /// catalog.db
+    pub data: PathBuf,
+    /// thumbnails
+    pub cache: PathBuf,
+}
+
+impl Paths {
+    pub fn get() -> Self {
+        if let Some(p) = std::env::var_os("GLINT_PROFILE_DIR") {
+            let root = PathBuf::from(p);
+            return Self::under(&root);
+        }
+        let dir = |d: Option<PathBuf>| d.unwrap_or_else(|| PathBuf::from(".")).join("glint");
+        Self { config: dir(dirs::config_dir()), data: dir(dirs::data_dir()), cache: dir(dirs::cache_dir()).join("thumbs") }
+    }
+
+    pub fn under(root: &Path) -> Self {
+        Self { config: root.join("config"), data: root.join("data"), cache: root.join("cache").join("thumbs") }
+    }
+
+    pub fn catalog_file(&self) -> PathBuf {
+        self.data.join("catalog.db")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: String,
+    pub scheme: String,
+    pub accent: String,
+    pub width: f32,
+    pub height: f32,
+    /// Grid thumbnail size in points.
+    pub thumb: f32,
+    pub sort: String,
+    pub last_import_dir: String,
+    pub show_info: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "sedge".into(),
+            scheme: "system".into(),
+            accent: String::new(),
+            width: 1360.0,
+            height: 840.0,
+            thumb: 168.0,
+            sort: "newest".into(),
+            last_import_dir: String::new(),
+            show_info: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(dir: &Path) -> Self {
+        std::fs::read_to_string(dir.join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) {
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(s) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(dir.join("settings.json"), s);
+        }
+    }
+}

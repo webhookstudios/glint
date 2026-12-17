@@ -1,0 +1,426 @@
+//! The photo catalog: one SQLite file listing every photo Glint knows about, with ratings,
+//! flags, color labels and albums. The photos themselves stay where they are.
+
+use std::path::Path;
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, params, params_from_iter};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Photo {
+    pub id: i64,
+    pub path: String,
+    pub folder: String,
+    pub name: String,
+    pub ext: String,
+    pub size: i64,
+    pub mtime: i64,
+    /// Unix seconds, 0 when unknown.
+    pub taken: i64,
+    pub width: u32,
+    pub height: u32,
+    pub camera: String,
+    pub lens: String,
+    pub iso: u32,
+    pub aperture: f32,
+    pub shutter: String,
+    pub focal: f32,
+    pub orientation: u8,
+    pub gps: Option<(f64, f64)>,
+    /// 0 to 5 stars.
+    pub rating: u8,
+    /// -1 rejected, 0 none, 1 picked.
+    pub flag: i8,
+    /// 0 none, 1 red, 2 yellow, 3 green, 4 blue, 5 purple.
+    pub label: u8,
+    pub raw: bool,
+    pub batch: i64,
+}
+
+impl Photo {
+    /// Width and height as shown (EXIF turns of 90° swap them).
+    pub fn shown_size(&self) -> (u32, u32) {
+        if (5..=8).contains(&self.orientation) { (self.height, self.width) } else { (self.width, self.height) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Scope {
+    #[default]
+    All,
+    /// Photos from the most recent import.
+    LastImport,
+    Folder(String),
+    Album(i64),
+    Year(i64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Sort {
+    #[default]
+    Newest,
+    Oldest,
+    Name,
+    Rating,
+}
+
+impl Sort {
+    pub fn key(self) -> &'static str {
+        match self {
+            Sort::Newest => "newest",
+            Sort::Oldest => "oldest",
+            Sort::Name => "name",
+            Sort::Rating => "rating",
+        }
+    }
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "oldest" => Sort::Oldest,
+            "name" => Sort::Name,
+            "rating" => Sort::Rating,
+            _ => Sort::Newest,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Filter {
+    pub scope: Scope,
+    pub text: String,
+    pub min_rating: u8,
+    /// Only picked photos.
+    pub picked_only: bool,
+    /// Show rejected photos too (they are hidden by default outside "rejected only").
+    pub rejected_only: bool,
+    pub label: Option<u8>,
+    pub sort: Sort,
+}
+
+pub struct Catalog {
+    db: Connection,
+}
+
+const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch";
+
+fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
+    let lat: Option<f64> = r.get(17)?;
+    let lon: Option<f64> = r.get(18)?;
+    Ok(Photo {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        folder: r.get(2)?,
+        name: r.get(3)?,
+        ext: r.get(4)?,
+        size: r.get(5)?,
+        mtime: r.get(6)?,
+        taken: r.get(7)?,
+        width: r.get(8)?,
+        height: r.get(9)?,
+        camera: r.get(10)?,
+        lens: r.get(11)?,
+        iso: r.get(12)?,
+        aperture: r.get::<_, f64>(13)? as f32,
+        shutter: r.get(14)?,
+        focal: r.get::<_, f64>(15)? as f32,
+        orientation: r.get::<_, i64>(16)? as u8,
+        gps: lat.zip(lon),
+        rating: r.get::<_, i64>(19)? as u8,
+        flag: r.get::<_, i64>(20)? as i8,
+        label: r.get::<_, i64>(21)? as u8,
+        raw: r.get::<_, i64>(22)? != 0,
+        batch: r.get(23)?,
+    })
+}
+
+impl Catalog {
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        Self::setup(Connection::open(path)?)
+    }
+
+    pub fn open_memory() -> rusqlite::Result<Self> {
+        Self::setup(Connection::open_in_memory()?)
+    }
+
+    fn setup(db: Connection) -> rusqlite::Result<Self> {
+        db.busy_timeout(std::time::Duration::from_secs(10))?;
+        let _ = db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
+        db.execute_batch(
+            "PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS photos(
+               id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
+               size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0, taken INTEGER NOT NULL DEFAULT 0,
+               width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
+               camera TEXT NOT NULL DEFAULT '', lens TEXT NOT NULL DEFAULT '', iso INTEGER NOT NULL DEFAULT 0,
+               aperture REAL NOT NULL DEFAULT 0, shutter TEXT NOT NULL DEFAULT '', focal REAL NOT NULL DEFAULT 0,
+               orientation INTEGER NOT NULL DEFAULT 1, gps_lat REAL, gps_lon REAL,
+               rating INTEGER NOT NULL DEFAULT 0, flag INTEGER NOT NULL DEFAULT 0, label INTEGER NOT NULL DEFAULT 0,
+               raw INTEGER NOT NULL DEFAULT 0, batch INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS photos_taken ON photos(taken);
+             CREATE INDEX IF NOT EXISTS photos_folder ON photos(folder);
+             CREATE TABLE IF NOT EXISTS albums(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+             CREATE TABLE IF NOT EXISTS album_photos(
+               album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+               photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+               PRIMARY KEY(album_id, photo_id));",
+        )?;
+        Ok(Self { db })
+    }
+
+    pub fn begin(&self) -> rusqlite::Result<()> {
+        self.db.execute_batch("BEGIN")
+    }
+
+    pub fn commit(&self) -> rusqlite::Result<()> {
+        self.db.execute_batch("COMMIT")
+    }
+
+    pub fn next_batch(&self) -> i64 {
+        self.db.query_row("SELECT COALESCE(MAX(batch),0)+1 FROM photos", [], |r| r.get(0)).unwrap_or(1)
+    }
+
+    pub fn has_path(&self, path: &str) -> bool {
+        self.db.query_row("SELECT 1 FROM photos WHERE path=?1", [path], |_| Ok(())).is_ok()
+    }
+
+    /// Adds a photo. Returns its id, or None when the path was already in the catalog.
+    pub fn insert(&self, p: &Photo) -> rusqlite::Result<Option<i64>> {
+        let n = self.db.execute(
+            "INSERT OR IGNORE INTO photos(path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,raw,batch)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+            params![
+                p.path, p.folder, p.name, p.ext, p.size, p.mtime, p.taken, p.width, p.height, p.camera, p.lens, p.iso, p.aperture as f64, p.shutter, p.focal as f64,
+                p.orientation, p.gps.map(|g| g.0), p.gps.map(|g| g.1), p.raw as i64, p.batch
+            ],
+        )?;
+        Ok((n > 0).then(|| self.db.last_insert_rowid()))
+    }
+
+    pub fn photo(&self, id: i64) -> Option<Photo> {
+        self.db.query_row(&format!("SELECT {COLS} FROM photos WHERE id=?1"), [id], row_to_photo).ok()
+    }
+
+    pub fn count(&self) -> i64 {
+        self.db.query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0)).unwrap_or(0)
+    }
+
+    pub fn query(&self, f: &Filter) -> Vec<Photo> {
+        let mut wh: Vec<String> = Vec::new();
+        let mut args: Vec<Value> = Vec::new();
+        match &f.scope {
+            Scope::All => {}
+            Scope::LastImport => wh.push("batch=(SELECT MAX(batch) FROM photos)".into()),
+            Scope::Folder(d) => {
+                wh.push("folder=?".into());
+                args.push(d.clone().into());
+            }
+            Scope::Album(a) => {
+                wh.push("id IN (SELECT photo_id FROM album_photos WHERE album_id=?)".into());
+                args.push((*a).into());
+            }
+            Scope::Year(y) => {
+                wh.push("taken>0 AND CAST(strftime('%Y',taken,'unixepoch') AS INTEGER)=?".into());
+                args.push((*y).into());
+            }
+        }
+        for word in f.text.split_whitespace() {
+            wh.push("(name LIKE ? ESCAPE '\\' OR camera LIKE ? ESCAPE '\\' OR lens LIKE ? ESCAPE '\\' OR folder LIKE ? ESCAPE '\\')".into());
+            let like = format!("%{}%", word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            for _ in 0..4 {
+                args.push(like.clone().into());
+            }
+        }
+        if f.min_rating > 0 {
+            wh.push("rating>=?".into());
+            args.push((f.min_rating as i64).into());
+        }
+        if f.rejected_only {
+            wh.push("flag=-1".into());
+        } else {
+            wh.push("flag>=0".into());
+            if f.picked_only {
+                wh.push("flag=1".into());
+            }
+        }
+        if let Some(l) = f.label {
+            wh.push("label=?".into());
+            args.push((l as i64).into());
+        }
+        let order = match f.sort {
+            Sort::Newest => "taken DESC, name",
+            Sort::Oldest => "taken ASC, name",
+            Sort::Name => "name COLLATE NOCASE, taken",
+            Sort::Rating => "rating DESC, taken DESC",
+        };
+        let where_sql = if wh.is_empty() { String::new() } else { format!("WHERE {}", wh.join(" AND ")) };
+        let sql = format!("SELECT {COLS} FROM photos {where_sql} ORDER BY {order}, id");
+        let Ok(mut st) = self.db.prepare(&sql) else { return Vec::new() };
+        st.query_map(params_from_iter(args), row_to_photo).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    fn set_column(&self, col: &str, ids: &[i64], v: i64) {
+        if let Ok(mut st) = self.db.prepare(&format!("UPDATE photos SET {col}=?1 WHERE id=?2")) {
+            for id in ids {
+                let _ = st.execute(params![v, id]);
+            }
+        }
+    }
+
+    pub fn set_rating(&self, ids: &[i64], rating: u8) {
+        self.set_column("rating", ids, rating.min(5) as i64);
+    }
+
+    pub fn set_flag(&self, ids: &[i64], flag: i8) {
+        self.set_column("flag", ids, flag.clamp(-1, 1) as i64);
+    }
+
+    pub fn set_label(&self, ids: &[i64], label: u8) {
+        self.set_column("label", ids, label.min(5) as i64);
+    }
+
+    /// Takes photos out of the catalog. The files on disk are not touched.
+    pub fn remove(&self, ids: &[i64]) {
+        if let Ok(mut st) = self.db.prepare("DELETE FROM photos WHERE id=?1") {
+            for id in ids {
+                let _ = st.execute([id]);
+            }
+        }
+    }
+
+    /// (folder, photo count), busiest path order.
+    pub fn folders(&self) -> Vec<(String, i64)> {
+        let Ok(mut st) = self.db.prepare("SELECT folder, COUNT(*) FROM photos WHERE flag>=0 GROUP BY folder ORDER BY folder COLLATE NOCASE") else { return Vec::new() };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// (year, photo count), newest first. Undated photos are left out.
+    pub fn years(&self) -> Vec<(i64, i64)> {
+        let Ok(mut st) = self.db.prepare("SELECT CAST(strftime('%Y',taken,'unixepoch') AS INTEGER) y, COUNT(*) FROM photos WHERE taken>0 AND flag>=0 GROUP BY y ORDER BY y DESC") else { return Vec::new() };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// (id, name, photo count)
+    pub fn albums(&self) -> Vec<(i64, String, i64)> {
+        let Ok(mut st) = self.db.prepare("SELECT a.id, a.name, COUNT(p.photo_id) FROM albums a LEFT JOIN album_photos p ON p.album_id=a.id GROUP BY a.id ORDER BY a.name COLLATE NOCASE") else { return Vec::new() };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// Makes an album, or finds the one with that name.
+    pub fn create_album(&self, name: &str) -> Option<i64> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let _ = self.db.execute("INSERT OR IGNORE INTO albums(name) VALUES(?1)", [name]);
+        self.db.query_row("SELECT id FROM albums WHERE name=?1", [name], |r| r.get(0)).ok()
+    }
+
+    pub fn rename_album(&self, id: i64, name: &str) -> bool {
+        let name = name.trim();
+        !name.is_empty() && self.db.execute("UPDATE albums SET name=?1 WHERE id=?2", params![name, id]).is_ok_and(|n| n > 0)
+    }
+
+    pub fn delete_album(&self, id: i64) {
+        let _ = self.db.execute("DELETE FROM albums WHERE id=?1", [id]);
+    }
+
+    pub fn add_to_album(&self, album: i64, ids: &[i64]) {
+        if let Ok(mut st) = self.db.prepare("INSERT OR IGNORE INTO album_photos(album_id,photo_id) VALUES(?1,?2)") {
+            for id in ids {
+                let _ = st.execute(params![album, id]);
+            }
+        }
+    }
+
+    pub fn remove_from_album(&self, album: i64, ids: &[i64]) {
+        if let Ok(mut st) = self.db.prepare("DELETE FROM album_photos WHERE album_id=?1 AND photo_id=?2") {
+            for id in ids {
+                let _ = st.execute(params![album, id]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn photo(name: &str, folder: &str, taken: i64) -> Photo {
+        Photo { path: format!("{folder}/{name}"), folder: folder.into(), name: name.into(), ext: "jpg".into(), taken, orientation: 1, batch: 1, ..Default::default() }
+    }
+
+    fn sample() -> Catalog {
+        let c = Catalog::open_memory().unwrap();
+        c.insert(&photo("a.jpg", "/p/trip", 1_700_000_000)).unwrap();
+        c.insert(&photo("b.jpg", "/p/trip", 1_600_000_000)).unwrap();
+        c.insert(&Photo { camera: "Nikon Z6".into(), ..photo("c.jpg", "/p/home", 1_500_000_000) }).unwrap();
+        c
+    }
+
+    #[test]
+    fn same_path_is_added_once() {
+        let c = sample();
+        assert_eq!(c.insert(&photo("a.jpg", "/p/trip", 5)).unwrap(), None);
+        assert_eq!(c.count(), 3);
+    }
+
+    #[test]
+    fn sorting_and_scopes() {
+        let c = sample();
+        let names = |f: &Filter| c.query(f).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(names(&Filter::default()), ["a.jpg", "b.jpg", "c.jpg"]);
+        assert_eq!(names(&Filter { sort: Sort::Oldest, ..Default::default() }), ["c.jpg", "b.jpg", "a.jpg"]);
+        assert_eq!(names(&Filter { scope: Scope::Folder("/p/home".into()), ..Default::default() }), ["c.jpg"]);
+        assert_eq!(names(&Filter { scope: Scope::Year(2020), ..Default::default() }), ["b.jpg"]);
+        assert_eq!(c.years().len(), 3);
+        assert_eq!(c.folders().len(), 2);
+    }
+
+    #[test]
+    fn search_finds_names_and_cameras_and_treats_symbols_as_text() {
+        let c = sample();
+        assert_eq!(c.query(&Filter { text: "nikon".into(), ..Default::default() }).len(), 1);
+        assert_eq!(c.query(&Filter { text: "trip b".into(), ..Default::default() }).len(), 1);
+        assert_eq!(c.query(&Filter { text: "%".into(), ..Default::default() }).len(), 0);
+    }
+
+    #[test]
+    fn ratings_flags_labels() {
+        let c = sample();
+        let all = c.query(&Filter::default());
+        let ids: Vec<i64> = all.iter().map(|p| p.id).collect();
+        c.set_rating(&ids[..2], 4);
+        c.set_rating(&ids[2..], 9);
+        assert_eq!(c.photo(ids[0]).unwrap().rating, 4);
+        assert_eq!(c.photo(ids[2]).unwrap().rating, 5);
+        assert_eq!(c.query(&Filter { min_rating: 5, ..Default::default() }).len(), 1);
+        c.set_flag(&ids[..1], -1);
+        assert_eq!(c.query(&Filter::default()).len(), 2);
+        assert_eq!(c.query(&Filter { rejected_only: true, ..Default::default() }).len(), 1);
+        c.set_flag(&ids[1..2], 1);
+        assert_eq!(c.query(&Filter { picked_only: true, ..Default::default() }).len(), 1);
+        c.set_label(&ids[1..2], 3);
+        assert_eq!(c.query(&Filter { label: Some(3), ..Default::default() }).len(), 1);
+    }
+
+    #[test]
+    fn albums_keep_photos_and_forget_them_with_the_photo() {
+        let c = sample();
+        let ids: Vec<i64> = c.query(&Filter::default()).iter().map(|p| p.id).collect();
+        let a = c.create_album(" Best ").unwrap();
+        assert_eq!(c.create_album("Best"), Some(a));
+        assert_eq!(c.create_album("  "), None);
+        c.add_to_album(a, &ids[..2]);
+        c.add_to_album(a, &ids[..1]);
+        assert_eq!(c.albums(), vec![(a, "Best".to_string(), 2)]);
+        assert_eq!(c.query(&Filter { scope: Scope::Album(a), ..Default::default() }).len(), 2);
+        c.remove_from_album(a, &ids[..1]);
+        c.remove(&ids[1..2]);
+        assert_eq!(c.albums()[0].2, 0);
+        c.delete_album(a);
+        assert!(c.albums().is_empty());
+        assert_eq!(c.count(), 2);
+    }
+}
