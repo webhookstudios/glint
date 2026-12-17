@@ -190,7 +190,7 @@ pub fn show_canvas(ui: &mut Ui, s: &mut Studio) {
         crop_overlay(ui, dev, r);
     }
     if dev.raw {
-        tag(ui, Pos2::new(area.left() + 14.0, area.bottom() - 34.0), "RAW: editing the inside preview for now");
+        tag(ui, Pos2::new(area.left() + 14.0, area.bottom() - 34.0), "RAW: edited from the camera's raw data");
     }
 }
 

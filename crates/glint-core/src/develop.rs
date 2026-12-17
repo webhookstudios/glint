@@ -530,6 +530,23 @@ pub fn render(src: &RgbaImage, e: &Edit) -> RgbaImage {
     color(&g, e)
 }
 
+/// A starting look for a freshly developed RAW picture, which comes out dark and flat: brightens
+/// toward a normal exposure and adds a little contrast. Worked out from the picture itself.
+pub fn raw_baseline(img: &RgbaImage) -> Edit {
+    let step = (img.width() as usize * img.height() as usize / 60_000).max(1);
+    let mut lumas: Vec<f32> = img.as_raw().chunks(4).step_by(step).map(|p| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0).collect();
+    if lumas.is_empty() {
+        return Edit::default();
+    }
+    lumas.sort_by(|a, b| a.total_cmp(b));
+    let median = lumas[lumas.len() / 2].max(0.02);
+    // Aim for a median near 0.45 (display). Bright spots are pulled back with the highlights.
+    let p95 = lumas[(lumas.len() as f32 * 0.95) as usize].max(0.05);
+    let by_median = (0.45f32.powf(2.2) / median.powf(2.2)).log2();
+    let by_bright = (0.93f32.powf(2.2) / p95.powf(2.2)).log2();
+    Edit { exposure: by_median.max(by_bright).clamp(0.0, 1.8), contrast: 14.0, shadows: 20.0, highlights: -28.0, ..Default::default() }
+}
+
 /// 64-bin histograms of red, green, blue and brightness.
 pub fn histogram(img: &RgbaImage) -> [[u32; 64]; 4] {
     let mut hist = [[0u32; 64]; 4];
@@ -659,6 +676,15 @@ mod tests {
         assert_eq!(e.stamp(), e.clone().stamp());
         assert_ne!(e.stamp(), Edit { exposure: 0.8, ..e.clone() }.stamp());
         assert!(builtin_presets().iter().all(|p| !(p.edit)().is_default()));
+    }
+
+    #[test]
+    fn raw_baseline_brightens_dark_pictures_and_leaves_bright_ones_alone() {
+        let dark = RgbaImage::from_pixel(50, 50, Rgba([40, 40, 40, 255]));
+        let bright = RgbaImage::from_pixel(50, 50, Rgba([240, 240, 240, 255]));
+        assert!(raw_baseline(&dark).exposure > 1.0);
+        assert!(raw_baseline(&bright).exposure < 0.1);
+        assert!(mean(&render(&dark, &raw_baseline(&dark))) > mean(&dark) + 40.0);
     }
 
     #[test]

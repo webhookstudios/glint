@@ -101,9 +101,25 @@ fn shutter_text(secs: f64) -> String {
 /// Reads EXIF from any file it understands (JPEG, TIFF, and the TIFF-based RAW files). A file
 /// without EXIF gives the default (empty) details.
 pub fn read(path: &Path) -> Meta {
-    let mut m = Meta { orientation: 1, ..Default::default() };
+    let m = Meta { orientation: 1, ..Default::default() };
     let Ok(file) = File::open(path) else { return m };
     let Ok(ex) = exif::Reader::new().read_from_container(&mut BufReader::new(file)) else { return m };
+    from_exif(&ex)
+}
+
+/// Reads details from raw EXIF bytes (as found inside HEIC files).
+pub fn read_bytes(bytes: &[u8]) -> Meta {
+    let bytes = bytes.strip_prefix(b"Exif\0\0").unwrap_or(bytes);
+    // Some containers put a 4-byte offset before the TIFF header.
+    let start = bytes.windows(2).position(|w| w == b"II" || w == b"MM").unwrap_or(0);
+    match exif::Reader::new().read_raw(bytes[start..].to_vec()) {
+        Ok(ex) => from_exif(&ex),
+        Err(_) => Meta { orientation: 1, ..Default::default() },
+    }
+}
+
+fn from_exif(ex: &exif::Exif) -> Meta {
+    let mut m = Meta { orientation: 1, ..Default::default() };
     let get = |t: Tag| ex.get_field(t, In::PRIMARY);
     if let Some(f) = get(Tag::DateTimeOriginal).or_else(|| get(Tag::DateTime)) {
         m.taken = parse_exif_date(&ascii(f)).unwrap_or(0);
@@ -139,6 +155,12 @@ mod tests {
         assert_eq!(parse_exif_date("1970:01:01 00:00:00"), Some(0));
         assert!(parse_exif_date("0000:00:00 00:00:00").is_none());
         assert!(parse_exif_date("garbage").is_none());
+    }
+
+    #[test]
+    fn exif_bytes_that_are_junk_or_missing_give_empty_details() {
+        assert_eq!(read_bytes(b"").orientation, 1);
+        assert_eq!(read_bytes(b"Exif\0\0not exif at all").taken, 0);
     }
 
     #[test]

@@ -6,7 +6,7 @@ the Sedge family of apps by webhookstudios.
 Your originals are never changed. Glint keeps its own list of your photos, with ratings, picks,
 color labels and albums, in a small catalog file.
 
-## What works today (0.2)
+## What works today (0.3)
 
 - Bring in a folder (or single photos); drop folders onto the window, or pass them on the
   command line: `glint ~/Pictures/Trip`
@@ -15,8 +15,9 @@ color labels and albums, in a small catalog file.
 - 1–5 stars, pick and reject, five color labels; filter by any of them
 - Albums, with Add to album from the right-click menu
 - A single-photo view with arrow-key browsing, and a details panel (camera, lens, exposure, size)
-- JPEG, PNG, WebP, TIFF, BMP and GIF. Camera RAW files are catalogued with their inside preview
-  where the file has one; full RAW editing comes later.
+- JPEG, PNG, WebP, TIFF, BMP, GIF, **HEIC** (phone photos) and **camera RAW** (CR2, NEF, ARW, DNG,
+  RAF and many more). RAW files browse with the camera's own JPEG for speed; editing develops the
+  real RAW data (about a second the first time, then kept) and starts from a brightened neutral look.
 - Sedge themes, light and dark
 - **Develop** (press D, or the sliders button): temperature, tint, exposure, contrast, highlights,
   shadows, whites, blacks, vibrance, saturation, black and white, an eight-color mixer, sharpening,
@@ -25,7 +26,7 @@ color labels and albums, in a small catalog file.
 - Undo and redo, presets (six built in, save your own), copy and paste settings between photos
 - Edits are saved with the photo in Glint and shown in the grid; originals stay untouched
 
-Tone curve, RAW decoding, local adjustments and export come next, see [DEV-PLAN.md](DEV-PLAN.md).
+Tone curve, local adjustments and export come next, see [DEV-PLAN.md](DEV-PLAN.md).
 
 ## Build
 
@@ -43,4 +44,4 @@ glint --self-check
 - `crates/sedge-kit`: the shared Sedge look.
 - `app/`: the window.
 
-MIT license.
+MIT license. Reads camera RAW with `rawler` (LGPL-2.1, used as an unmodified library) and HEIC with `heic-decoder` (MIT or Apache-2.0).

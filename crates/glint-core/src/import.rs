@@ -51,8 +51,23 @@ pub fn read_photo(path: &Path, batch: i64) -> Option<Photo> {
     let ext = ext_of(path);
     let raw = is_raw_ext(&ext);
     let mtime = fs.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
-    let mut m = meta::read(path);
-    if !raw {
+    let heic = crate::heic::is_heic_ext(&ext);
+    let mut m;
+    if heic {
+        let ((w, h), exif) = crate::heic::probe(path)?;
+        m = exif.map(|b| meta::read_bytes(&b)).unwrap_or_default();
+        (m.width, m.height) = (w, h);
+        // The decoder already turns these pictures upright.
+        m.orientation = 1;
+    } else if raw {
+        m = meta::read(path);
+        if let Some((w, h)) = crate::rawdev::dims(path) {
+            (m.width, m.height) = (w, h);
+        } else if m.width == 0 {
+            return None;
+        }
+    } else {
+        m = meta::read(path);
         match image::image_dimensions(path) {
             Ok((w, h)) => (m.width, m.height) = (w, h),
             Err(_) => return None,
@@ -152,17 +167,16 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut last = Progress::default();
         let s = import_path(&db, &root, &cancel, |p| last = p).unwrap();
-        assert_eq!((s.added, s.failed), (3, 1));
+        assert_eq!((s.added, s.failed), (2, 2), "two good pictures; the broken jpg and the fake RAW file fail");
         assert_eq!((last.done, last.total), (4, 4));
         let again = import_path(&db, &root, &cancel, |_| {}).unwrap();
         assert_eq!(again.added, 0);
 
         let cat = Catalog::open(&db).unwrap();
         let photos = cat.query(&Default::default());
-        assert_eq!(photos.len(), 3);
+        assert_eq!(photos.len(), 2);
         let a = photos.iter().find(|p| p.name == "a.jpg").unwrap();
         assert_eq!((a.width, a.height), (40, 30));
-        assert!(photos.iter().any(|p| p.raw && p.ext == "nef"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -174,6 +188,37 @@ mod tests {
         let s = import_path(&root.join("c.db"), &root, &cancel, |_| {}).unwrap();
         assert!(s.cancelled);
         assert_eq!(s.added, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Real camera files: GLINT_SAMPLE_DIR=<folder with RAW, HEIC and JPEG files> cargo test --release -- --ignored real
+    #[test]
+    #[ignore]
+    fn real_folder_imports_and_thumbnails() {
+        let Some(dir) = std::env::var_os("GLINT_SAMPLE_DIR") else { return };
+        let root = temp("real");
+        let db = root.join("c.db");
+        let t = std::time::Instant::now();
+        let s = import_path(&db, Path::new(&dir), &AtomicBool::new(false), |_| {}).unwrap();
+        println!("imported {} (failed {}) in {:?}", s.added, s.failed, t.elapsed());
+        let cat = Catalog::open(&db).unwrap();
+        let photos = cat.query(&Default::default());
+        let raws: Vec<_> = photos.iter().filter(|p| p.raw).take(4).collect();
+        let heics: Vec<_> = photos.iter().filter(|p| crate::heic::is_heic_ext(&p.ext)).take(4).collect();
+        println!("raw in catalog: {}, heic: {}", photos.iter().filter(|p| p.raw).count(), photos.iter().filter(|p| crate::heic::is_heic_ext(&p.ext)).count());
+        crate::thumbs::set_raw_cache(root.join("raw"));
+        for p in raws.iter().chain(heics.iter()) {
+            assert!(p.width > 0 && p.height > 0, "{} has no size", p.name);
+            let t = std::time::Instant::now();
+            let th = crate::thumbs::load_thumb(&root.join("thumbs"), p).expect("thumbnail");
+            let t1 = t.elapsed();
+            let t = std::time::Instant::now();
+            let px = crate::thumbs::load_oriented(p, 1800).expect("edit proxy");
+            let t2 = t.elapsed();
+            let t = std::time::Instant::now();
+            crate::thumbs::load_oriented(p, 1800).unwrap();
+            println!("{:<14} {}x{} o{} thumb {}x{} {:?} | edit picture {}x{} first {:?} again {:?}", p.name, p.width, p.height, p.orientation, th.width(), th.height(), t1, px.width(), px.height(), t2, t.elapsed());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -4,12 +4,13 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use exif::{In, Tag};
 use image::{DynamicImage, RgbaImage};
 
 use crate::catalog::Photo;
-use crate::develop;
+use crate::{develop, heic, rawdev};
 
 /// Longest side of a cached thumbnail, in pixels.
 pub const THUMB_EDGE: u32 = 384;
@@ -47,8 +48,69 @@ fn embedded_preview(path: &Path) -> Option<DynamicImage> {
     image::load_from_memory(bytes).ok()
 }
 
+static RAW_CACHE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where developed RAW pictures are kept (they take seconds to make, so they are cached).
+pub fn set_raw_cache(dir: PathBuf) {
+    let _ = RAW_CACHE.set(dir);
+}
+
+/// Longest side of a developed RAW picture kept in the cache.
+const RAW_EDGE: u32 = 2600;
+
+/// A RAW photo developed from its real data, brightened to a normal starting look and kept at
+/// RAW_EDGE. This is the picture editing works on.
+fn raw_proxy(p: &Photo) -> Option<DynamicImage> {
+    let file = RAW_CACHE.get().map(|d| d.join(format!("{}-{}.jpg", p.id, p.mtime)));
+    if let Some(f) = &file
+        && let Ok(img) = image::open(f)
+    {
+        return Some(img);
+    }
+    let path = Path::new(&p.path);
+    let Some(full) = rawdev::develop(path) else { return rawdev::embedded(path).or_else(|| embedded_preview(path)) };
+    let small = full.thumbnail(RAW_EDGE, RAW_EDGE).to_rgba8();
+    let out = DynamicImage::ImageRgba8(develop::render(&small, &develop::raw_baseline(&small)));
+    if let Some(f) = &file {
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+            // Older versions of this photo's picture are no longer wanted.
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                let prefix = format!("{}-", p.id);
+                for e in rd.flatten() {
+                    if e.file_name().to_string_lossy().starts_with(&prefix) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+        if let Ok(fh) = File::create(f) {
+            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(fh), 93);
+            let _ = out.to_rgb8().write_with_encoder(enc);
+        }
+    }
+    Some(out)
+}
+
+/// Full-quality picture for editing and for edited photos.
 fn decode(p: &Photo) -> Option<DynamicImage> {
-    if p.raw { embedded_preview(Path::new(&p.path)) } else { image::open(&p.path).ok() }
+    if p.raw {
+        raw_proxy(p)
+    } else if heic::is_heic_ext(&p.ext) {
+        heic::decode(Path::new(&p.path))
+    } else {
+        image::open(&p.path).ok()
+    }
+}
+
+/// Quick picture for browsing: a RAW file's own JPEG instead of developing it.
+fn decode_quick(p: &Photo) -> Option<DynamicImage> {
+    if p.raw && p.edit.is_none() {
+        let path = Path::new(&p.path);
+        rawdev::embedded(path).or_else(|| embedded_preview(path)).or_else(|| raw_proxy(p))
+    } else {
+        decode(p)
+    }
 }
 
 fn rgba(img: DynamicImage) -> RgbaImage {
@@ -72,7 +134,7 @@ pub fn load_thumb(cache: &Path, p: &Photo) -> Option<RgbaImage> {
     {
         return Some(rgba(img));
     }
-    let img = decode(p)?;
+    let img = decode_quick(p)?;
     let mut small = apply_orientation(img.thumbnail(THUMB_EDGE, THUMB_EDGE), p.orientation);
     if let Some(e) = p.edit.as_ref().filter(|e| !e.is_default()) {
         small = DynamicImage::ImageRgba8(develop::render(&small.to_rgba8(), e));
@@ -101,14 +163,17 @@ pub fn load_thumb(cache: &Path, p: &Photo) -> Option<RgbaImage> {
 
 /// The photo turned upright and fitted inside `max_edge`, with no edit applied.
 pub fn load_oriented(p: &Photo, max_edge: u32) -> Option<RgbaImage> {
-    let img = decode(p)?;
+    load_oriented_with(p, max_edge, decode(p)?)
+}
+
+fn load_oriented_with(p: &Photo, max_edge: u32, img: DynamicImage) -> Option<RgbaImage> {
     let img = if img.width().max(img.height()) > max_edge { img.thumbnail(max_edge, max_edge) } else { img };
     Some(rgba(apply_orientation(img, p.orientation)))
 }
 
 /// A bigger picture for the single-photo view, with the photo's edit applied.
 pub fn load_preview(p: &Photo, max_edge: u32) -> Option<RgbaImage> {
-    let img = load_oriented(p, max_edge)?;
+    let img = load_oriented_with(p, max_edge, decode_quick(p)?)?;
     Some(match p.edit.as_ref().filter(|e| !e.is_default()) {
         Some(e) => develop::render(&img, e),
         None => img,

@@ -107,7 +107,7 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
                 }
             }
             None => {
-                ui.painter().text(area.center(), Align2::CENTER_CENTER, if photo.raw { "No preview for this RAW file yet" } else { "Loading…" }, FontId::proportional(15.0), p.muted);
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, "Loading…", FontId::proportional(15.0), p.muted);
             }
         }
         // Edge buttons.

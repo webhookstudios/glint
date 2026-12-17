@@ -112,6 +112,7 @@ impl Studio {
         let settings = Settings::load(&paths.config);
         let catalog = Catalog::open(&paths.catalog_file()).or_else(|_| Catalog::open_memory()).expect("catalog");
         let filter = Filter { sort: Sort::from_key(&settings.sort), ..Default::default() };
+        glint_core::thumbs::set_raw_cache(paths.raw_cache());
         let loader = Loader::new(ctx, paths.cache.clone());
         let mut s = Self {
             paths,

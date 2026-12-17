@@ -28,6 +28,11 @@ impl Paths {
         Self { config: root.join("config"), data: root.join("data"), cache: root.join("cache").join("thumbs") }
     }
 
+    /// Developed RAW pictures.
+    pub fn raw_cache(&self) -> PathBuf {
+        self.cache.parent().map(|p| p.join("raw")).unwrap_or_else(|| self.cache.join("raw"))
+    }
+
     pub fn catalog_file(&self) -> PathBuf {
         self.data.join("catalog.db")
     }

@@ -3,8 +3,10 @@
 
 pub mod catalog;
 pub mod develop;
+pub mod heic;
 pub mod import;
 pub mod meta;
+pub mod rawdev;
 pub mod settings;
 pub mod thumbs;
 
@@ -13,7 +15,7 @@ pub use catalog::{Catalog, Filter, Photo, Scope, Sort};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Pictures Glint can decode and edit today.
-pub const PICTURE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif"];
+pub const PICTURE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif", "heic", "heif", "hif"];
 
 /// Camera RAW files. They are catalogued now; full RAW editing comes in a later update.
 pub const RAW_EXTS: &[&str] = &[
@@ -31,4 +33,15 @@ pub fn is_supported_ext(ext: &str) -> bool {
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn file_kinds_are_told_apart() {
+        assert!(super::is_supported_ext("HEIC") && super::is_supported_ext("cr2") && super::is_supported_ext("JPG"));
+        assert!(super::is_raw_ext("NEF") && !super::is_raw_ext("heic"));
+        assert!(crate::heic::is_heic_ext("HEIF") && !crate::heic::is_heic_ext("jpg"));
+        assert!(!super::is_supported_ext("mp4"));
+    }
 }
