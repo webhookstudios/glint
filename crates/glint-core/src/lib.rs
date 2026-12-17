@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod develop;
 pub mod heic;
 pub mod import;
+pub mod local;
 pub mod meta;
 pub mod rawdev;
 pub mod settings;

@@ -158,6 +158,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Remove from Glint", "Delete"),
         ("Edit the photo", "D"),
         ("Crop and straighten", "C (while editing)"),
+        ("Local edits: masks and spots", "M (while editing)"),
         ("Before and after", "\\ (while editing)"),
         ("Undo and redo", "Ctrl+Z, Ctrl+Shift+Z"),
         ("Copy and paste settings", "Ctrl+Shift+C, Ctrl+Shift+V"),

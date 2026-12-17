@@ -77,6 +77,9 @@ pub struct Dev {
     pub last_change: Instant,
     pub raw: bool,
     pub preset_name: String,
+    /// The local edits screen (masks and spot removal) is showing.
+    pub local_mode: bool,
+    pub local: crate::local_ui::LocalState,
 }
 
 impl Dev {
@@ -148,6 +151,8 @@ impl Dev {
             last_change: Instant::now(),
             raw: photo.raw,
             preset_name: String::new(),
+            local_mode: false,
+            local: Default::default(),
         }
     }
 

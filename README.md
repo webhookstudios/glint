@@ -6,7 +6,7 @@ the Sedge family of apps by webhookstudios.
 Your originals are never changed. Glint keeps its own list of your photos, with ratings, picks,
 color labels and albums, in a small catalog file.
 
-## What works today (0.3)
+## What works today (0.4)
 
 - Bring in a folder (or single photos); drop folders onto the window, or pass them on the
   command line: `glint ~/Pictures/Trip`
@@ -26,7 +26,11 @@ color labels and albums, in a small catalog file.
 - Undo and redo, presets (six built in, save your own), copy and paste settings between photos
 - Edits are saved with the photo in Glint and shown in the grid; originals stay untouched
 
-Tone curve, local adjustments and export come next, see [DEV-PLAN.md](DEV-PLAN.md).
+- **Local edits** (press M, or the brush button): brush, linear gradient and radial gradient masks, each with its own
+  exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance and saturation; invert, show the
+  mask, switch off. **Spot removal** heals or clones round patches, with a movable source.
+
+Tone curve and export come next, see [DEV-PLAN.md](DEV-PLAN.md).
 
 ## Build
 

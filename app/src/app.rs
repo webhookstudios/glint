@@ -72,6 +72,15 @@ impl GlintApp {
                 }
                 if i.key_pressed(Key::C) && !i.modifiers.command {
                     d.crop_mode = !d.crop_mode;
+                    if d.crop_mode {
+                        d.local_mode = false;
+                    }
+                }
+                if i.key_pressed(Key::M) && !i.modifiers.command {
+                    d.local_mode = !d.local_mode;
+                    if d.local_mode {
+                        d.crop_mode = false;
+                    }
                 }
             }
             if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::A)) {
@@ -162,6 +171,14 @@ impl GlintApp {
             } else if s.dev.as_ref().is_some_and(|d| d.crop_mode) {
                 if let Some(d) = s.dev.as_mut() {
                     d.crop_mode = false;
+                }
+            } else if s.dev.as_ref().is_some_and(|d| d.local_mode) {
+                if let Some(d) = s.dev.as_mut() {
+                    if d.local.tool != crate::local_ui::Tool::Move {
+                        d.local.tool = crate::local_ui::Tool::Move;
+                    } else {
+                        d.local_mode = false;
+                    }
                 }
             } else if s.dev.is_some() {
                 acts.push(Action::LeaveDevelop);

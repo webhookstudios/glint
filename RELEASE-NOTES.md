@@ -1,3 +1,11 @@
+# Glint 0.4.0
+
+Local edits. Press M in Develop for brush, linear and radial masks, each with its own exposure,
+contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance and saturation. Spot
+removal heals or clones round patches and lets you move the source. Masks and spots are saved
+with the photo and show in thumbnails. Copy and paste settings brings gradients but never
+another photo's spots or brush strokes.
+
 # Glint 0.3.1
 
 RAW now uses only MIT and Apache-2.0 code. Camera RAW files are read with craft-raw and developed

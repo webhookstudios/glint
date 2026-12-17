@@ -3,13 +3,15 @@
 //!
 //! Order: turn/flip → straighten and crop → white balance and exposure (linear light) →
 //! tone → color (saturation, vibrance, HSL, black & white) → vignette → noise reduction →
-//! sharpening.
+//! sharpening. Spot removal runs right after the crop and local (masked) adjustments last.
 
 use std::sync::OnceLock;
 
 use image::{Rgba, RgbaImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::local::{self, Local, Spot};
 
 pub const HSL_BANDS: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"];
 const BAND_CENTERS: [f32; 8] = [0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 320.0];
@@ -45,6 +47,10 @@ pub struct Edit {
     pub rot90: u8,
     pub flip_h: bool,
     pub flip_v: bool,
+    /// Masked adjustments (brush, gradients), applied after the global look.
+    pub locals: Vec<Local>,
+    /// Spot removal, applied before the look.
+    pub spots: Vec<Spot>,
 }
 
 impl Default for Edit {
@@ -70,6 +76,8 @@ impl Default for Edit {
             rot90: 0,
             flip_h: false,
             flip_v: false,
+            locals: Vec::new(),
+            spots: Vec::new(),
         }
     }
 }
@@ -84,13 +92,27 @@ impl Edit {
     }
 
     /// Copies this edit's look but takes the turn, straighten and crop from `geometry`.
+    ///
+    /// Things tied to one picture's contents stay with that picture: its spots and brush masks are
+    /// kept, and the copied edit's are left behind. Gradients are copied.
     pub fn with_geometry_of(&self, geometry: &Edit) -> Edit {
-        Edit { crop: geometry.crop, angle: geometry.angle, rot90: geometry.rot90, flip_h: geometry.flip_h, flip_v: geometry.flip_v, ..self.clone() }
+        let mut locals: Vec<Local> = self.locals.iter().filter(|l| !l.is_photo_specific()).cloned().collect();
+        locals.extend(geometry.locals.iter().filter(|l| l.is_photo_specific()).cloned());
+        Edit {
+            crop: geometry.crop,
+            angle: geometry.angle,
+            rot90: geometry.rot90,
+            flip_h: geometry.flip_h,
+            flip_v: geometry.flip_v,
+            locals,
+            spots: geometry.spots.clone(),
+            ..self.clone()
+        }
     }
 
-    /// The same edit with the look reset, keeping only the turn, straighten and crop.
+    /// Only the turn, straighten and crop (what "before" shows).
     pub fn geometry_only(&self) -> Edit {
-        Edit::default().with_geometry_of(self)
+        Edit { crop: self.crop, angle: self.angle, rot90: self.rot90, flip_h: self.flip_h, flip_v: self.flip_v, ..Edit::default() }
     }
 
     /// A short stamp of the settings, used to name cached thumbnails. 0 for "no edit".
@@ -337,7 +359,7 @@ pub fn turned_size(w: u32, h: u32, e: &Edit) -> (u32, u32) {
     if e.rot90 % 2 == 1 { (h, w) } else { (w, h) }
 }
 
-fn bilinear(img: &RgbaImage, x: f32, y: f32) -> Rgba<u8> {
+pub(crate) fn bilinear(img: &RgbaImage, x: f32, y: f32) -> Rgba<u8> {
     let (w, h) = img.dimensions();
     let x = x - 0.5;
     let y = y - 0.5;
@@ -521,13 +543,25 @@ pub fn color(src: &RgbaImage, e: &Edit) -> RgbaImage {
     out
 }
 
-/// Everything: turn, straighten, crop, then the look.
+/// One pixel of a picture at a fractional position, smoothly blended.
+pub fn sample(img: &RgbaImage, x: f32, y: f32) -> [u8; 4] {
+    bilinear(img, x, y).0
+}
+
+/// Everything: turn, straighten, crop, spot removal, the look, then local adjustments.
 pub fn render(src: &RgbaImage, e: &Edit) -> RgbaImage {
     if e.is_default() {
         return src.clone();
     }
-    let g = geometry(src, e, true);
-    color(&g, e)
+    let mut g = geometry(src, e, true);
+    if !e.spots.is_empty() {
+        local::apply_spots(&mut g, &e.spots);
+    }
+    let mut out = color(&g, e);
+    if !e.locals.is_empty() {
+        local::apply_locals(&mut out, &e.locals);
+    }
+    out
 }
 
 /// A starting look for a freshly developed RAW picture, which comes out dark and flat: brightens

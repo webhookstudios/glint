@@ -92,9 +92,19 @@ pub fn show_bar(ui: &mut Ui, s: &mut Studio) {
             }
             ui.add_space(6.0);
             let on = dev.crop_mode;
-            let r = crop_toggle(ui, on);
+            let r = tool_toggle(ui, on, icons::CROP, "Crop and straighten (C)");
             if r.clicked() {
                 dev.crop_mode = !on;
+                if dev.crop_mode {
+                    dev.local_mode = false;
+                }
+            }
+            let lon = dev.local_mode;
+            if tool_toggle(ui, lon, icons::PAINT_BRUSH, "Local edits: masks and spot removal (M)").clicked() {
+                dev.local_mode = !lon;
+                if dev.local_mode {
+                    dev.crop_mode = false;
+                }
             }
         });
     });
@@ -123,7 +133,7 @@ pub fn show_bar(ui: &mut Ui, s: &mut Studio) {
     }
 }
 
-fn crop_toggle(ui: &mut Ui, on: bool) -> egui::Response {
+fn tool_toggle(ui: &mut Ui, on: bool, icon: &str, tip: &str) -> egui::Response {
     let p = kit::palette(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
     if on {
@@ -131,8 +141,8 @@ fn crop_toggle(ui: &mut Ui, on: bool) -> egui::Response {
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(9), p.hover);
     }
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icons::CROP, FontId::proportional(19.0), if on { p.accent_fg } else { p.fg });
-    resp.on_hover_text("Crop and straighten (C)")
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, FontId::proportional(19.0), if on { p.accent_fg } else { p.fg });
+    resp.on_hover_text(tip)
 }
 
 // ---- canvas ------------------------------------------------------------------------------------
@@ -188,6 +198,8 @@ pub fn show_canvas(ui: &mut Ui, s: &mut Studio) {
     }
     if dev.crop_mode {
         crop_overlay(ui, dev, r);
+    } else if dev.local_mode && compare == Compare::Off {
+        crate::local_ui::overlay(ui, dev, r);
     }
     if dev.raw {
         tag(ui, Pos2::new(area.left() + 14.0, area.bottom() - 34.0), "RAW: edited from the camera's raw data");
@@ -289,7 +301,7 @@ fn crop_overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
 
 // ---- right panel -------------------------------------------------------------------------------
 
-fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize) {
+pub(crate) fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize) {
     let p = kit::palette(ui.ctx());
     let was = *v != 0.0;
     ui.horizontal(|ui| {
@@ -323,6 +335,10 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
         ui.set_width(ui.available_width());
         if dev.crop_mode {
             crop_panel(ui, dev);
+            return;
+        }
+        if dev.local_mode {
+            crate::local_ui::panel(ui, dev);
             return;
         }
         histogram(ui, dev);
@@ -600,6 +616,99 @@ mod tests {
         assert_eq!(pasted.exposure, 1.2);
         s.apply_action(&ctx, Action::LeaveDevelop);
         assert!(s.dev.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn frame_events(ctx: &egui::Context, s: &mut Studio, events: Vec<egui::Event>) -> Rect {
+        let mut central = Rect::NOTHING;
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            if let Some(d) = s.dev.as_mut() {
+                d.pump(ui.ctx());
+            }
+            egui::Panel::top("bar").exact_size(44.0).show(ui, |ui| show_bar(ui, s));
+            egui::Panel::right("panel").exact_size(316.0).show(ui, |ui| show_panel(ui, s));
+            central = egui::CentralPanel::default().show(ui, |ui| show_canvas(ui, s)).response.rect;
+        });
+        out.textures_delta.clear();
+        central
+    }
+
+    #[test]
+    fn local_edits_screen_paints_places_and_saves() {
+        use crate::local_ui::Tool;
+        use glint_core::local::{Local, Shape};
+        let root = std::env::temp_dir().join(format!("glint-test-{}-localui", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        image::RgbImage::from_fn(600, 400, |x, y| image::Rgb([(x / 3) as u8, (y / 2) as u8, 90])).save(root.join("photos/a.png")).unwrap();
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let id = s.photos[0].id;
+        s.apply_action(&ctx, Action::Develop(id));
+        for _ in 0..200 {
+            frame(&ctx, &mut s, 1280.0);
+            if s.dev.as_ref().unwrap().after.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // Turn the screen on with a brush mask, a gradient and a radial mask, and a spot.
+        let d = s.dev.as_mut().unwrap();
+        d.local_mode = true;
+        d.edit.locals.push(Local::new(Shape::Brush { strokes: vec![] }, "Brush 1"));
+        d.edit.locals.push(Local::new(Shape::Linear { a: [0.5, 0.1], b: [0.5, 0.6] }, "Linear 1"));
+        d.edit.locals.push(Local::new(Shape::Radial { c: [0.5, 0.5], r: [0.2, 0.15], angle: 20.0, feather: 0.4 }, "Radial 1"));
+        d.edit.locals[1].adj.exposure = 0.8;
+        d.local.sel = Some(0);
+        d.local.tool = Tool::Brush;
+        d.local.show_mask = true;
+        let central = frame(&ctx, &mut s, 1280.0).1;
+        // Drag across the picture with the left button.
+        let r = fit_rect(central.shrink(20.0), 600.0, 400.0);
+        let a = r.left_top() + Vec2::new(r.width() * 0.3, r.height() * 0.5);
+        let b = r.left_top() + Vec2::new(r.width() * 0.6, r.height() * 0.5);
+        let btn = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame_events(&ctx, &mut s, vec![egui::Event::PointerMoved(a)]);
+        frame_events(&ctx, &mut s, vec![btn(a, true)]);
+        frame_events(&ctx, &mut s, vec![egui::Event::PointerMoved(a + Vec2::new(20.0, 0.0))]);
+        frame_events(&ctx, &mut s, vec![egui::Event::PointerMoved(b)]);
+        frame_events(&ctx, &mut s, vec![btn(b, false)]);
+        let d = s.dev.as_mut().unwrap();
+        match &d.edit.locals[0].shape {
+            Shape::Brush { strokes } => assert!(strokes.len() == 1 && strokes[0].pts.len() >= 2, "stroke {:?}", strokes),
+            _ => unreachable!(),
+        }
+        // Spot tool: a click adds a spot.
+        d.local.tool = Tool::Spot;
+        let c = r.left_top() + Vec2::new(r.width() * 0.2, r.height() * 0.2);
+        frame_events(&ctx, &mut s, vec![egui::Event::PointerMoved(c)]);
+        frame_events(&ctx, &mut s, vec![btn(c, true)]);
+        frame_events(&ctx, &mut s, vec![btn(c, false)]);
+        let d = s.dev.as_mut().unwrap();
+        assert_eq!(d.edit.spots.len(), 1);
+        assert!((d.edit.spots[0].at[0] - 0.2).abs() < 0.03);
+        d.edit.locals[0].adj.exposure = 1.0;
+        d.local.sel = Some(2);
+        for _ in 0..3 {
+            frame(&ctx, &mut s, 1280.0);
+        }
+        // Saved with the photo; copy and paste keeps the picture's own spots and brush.
+        s.save_dev(true);
+        let saved = s.catalog.photo(id).unwrap().edit.unwrap();
+        assert_eq!(saved.locals.len(), 3);
+        assert_eq!(saved.spots.len(), 1);
+        let pasted = Edit { exposure: 0.4, locals: vec![Local::new(Shape::Brush { strokes: vec![] }, "other"), Local::new(Shape::Linear { a: [0.0; 2], b: [1.0; 2] }, "grad")], ..Default::default() };
+        let merged = pasted.with_geometry_of(&saved);
+        assert_eq!(merged.spots.len(), 1, "own spots stay");
+        assert_eq!(merged.locals.iter().filter(|l| l.name == "other").count(), 0, "a pasted brush is left behind");
+        assert!(merged.locals.iter().any(|l| l.name == "grad") && merged.locals.iter().any(|l| l.name == "Brush 1"));
+        assert!(saved.geometry_only().locals.is_empty() && saved.geometry_only().spots.is_empty());
+        s.apply_action(&ctx, Action::LeaveDevelop);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

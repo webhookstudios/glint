@@ -11,10 +11,12 @@ Edit stack per photo (SQLite), pipeline in glint-core/develop.rs, sliders, HSL m
 ## Phase 3: RAW and HEIC — done (0.3.0)
 craft-raw (MIT/Apache, reads the files) plus our own develop step (black level, white balance, demosaic, camera colour from DNG tags or LightCraft's camera tables) for RAW, heic-decoder (pure Rust, MIT/Apache) for HEIC. Browsing uses the embedded JPEG; Develop uses the developed RAW (cached at 2600 px in cache/raw). Tested on 203 CR2 files and iPhone HEICs. Not yet: per-camera color profiles/lens corrections, RAW white balance and highlight recovery beyond the Develop sliders, HEIC from non-iPhone cameras, HDR gain maps.
 
+## Phase 4: Local edits — done (0.4.0)
+glint-core/local.rs: brush (painted into a small soft raster), linear and radial masks, each with ten adjustments; spot removal (heal matches the ring around the patch, or clone). Positions are fractions of the finished picture, so set the crop first. Spots run before the look, masks after. Copying settings leaves the target photo's own spots and brush masks alone and brings gradients. Not yet: masks that follow a crop change, range masks (by colour or brightness), subject/sky detection (comes with the assistant), local sharpening/noise, clarity.
+
 ## Next
 - 1b: watch folders for new files; mark missing files; drag photos onto albums; 100% zoom in the viewer; small stars and flags in the filmstrip.
 - 2b: tone curve, clarity, a history list, paste to many in the grid with a chooser.
-- 4 Local edits: brush, linear and radial masks, spot removal.
 - 5 Output: export (JPEG, PNG, WebP, TIFF) with resize, output sharpening, watermark; batch export; contact sheets.
 - 6 Assistant: shared Sedge assistant (cloud services and local models) for culling, tags and plain-words edits.
 - 7 Release: .deb, Windows installer, Mac DMG, Grove Discover entry, website card, final icon.

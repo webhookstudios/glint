@@ -9,6 +9,7 @@ mod dev;
 mod develop_ui;
 mod info;
 mod library;
+mod local_ui;
 mod loader;
 mod state;
 mod viewer;
