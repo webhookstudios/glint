@@ -44,4 +44,4 @@ glint --self-check
 - `crates/sedge-kit`: the shared Sedge look.
 - `app/`: the window.
 
-MIT license. Reads camera RAW with `rawler` (LGPL-2.1, used as an unmodified library) and HEIC with `heic-decoder` (MIT or Apache-2.0).
+MIT license. Third-party license texts are in `licenses/`. Reads camera RAW with `rawler` (LGPL-2.1, used as an unmodified library) and HEIC with `heic-decoder` (MIT or Apache-2.0).
