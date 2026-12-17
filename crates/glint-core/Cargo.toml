@@ -14,5 +14,5 @@ dirs.workspace = true
 rusqlite = { version = "0.37", features = ["bundled"] }
 kamadak-exif = "0.6"
 walkdir = "2"
-rawler = { version = "0.8", default-features = false }
+craft-raw = { git = "https://github.com/storytold/craft-libs", rev = "a9949872bd91ecf6bcec4e86339e3f50ad007fb9" }
 heic-decoder = "0.1"

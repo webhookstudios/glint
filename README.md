@@ -17,7 +17,7 @@ color labels and albums, in a small catalog file.
 - A single-photo view with arrow-key browsing, and a details panel (camera, lens, exposure, size)
 - JPEG, PNG, WebP, TIFF, BMP, GIF, **HEIC** (phone photos) and **camera RAW** (CR2, NEF, ARW, DNG,
   RAF and many more). RAW files browse with the camera's own JPEG for speed; editing develops the
-  real RAW data (about a second the first time, then kept) and starts from a brightened neutral look.
+  real RAW data (about half a second the first time, then kept) and starts from a brightened neutral look.
 - Sedge themes, light and dark
 - **Develop** (press D, or the sliders button): temperature, tint, exposure, contrast, highlights,
   shadows, whites, blacks, vibrance, saturation, black and white, an eight-color mixer, sharpening,
@@ -44,4 +44,4 @@ glint --self-check
 - `crates/sedge-kit`: the shared Sedge look.
 - `app/`: the window.
 
-MIT license. Third-party license texts are in `licenses/`. Reads camera RAW with `rawler` (LGPL-2.1, used as an unmodified library) and HEIC with `heic-decoder` (MIT or Apache-2.0).
+MIT license. Third-party license texts are in `licenses/`. Reads camera RAW with `craft-raw` and uses LightCraft's camera colour tables (both MIT or Apache-2.0; see `licenses/NOTICE-camera-colour.txt`), and reads HEIC with `heic-decoder` (MIT or Apache-2.0).

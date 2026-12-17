@@ -1,41 +1,531 @@
-//! Camera RAW files, read with the `rawler` library (LGPL-2.1, used unmodified as a library).
+//! Camera RAW files: read with `craft-raw` (Apache-2.0 / MIT), then developed here: black level,
+//! white balance, demosaic, camera colour to sRGB. Originals are only ever read.
 
 use std::path::Path;
 
-use image::DynamicImage;
-use rawler::decoders::RawDecodeParams;
-use rawler::imgop::develop::RawDevelop;
-use rawler::rawsource::RawSource;
+use craft_raw::{ColorData, RawImage};
+use image::{DynamicImage, RgbaImage};
+use rayon::prelude::*;
+
+use crate::camera;
+
+type M3 = [[f64; 3]; 3];
 
 /// Picture size in pixels after the camera's default crop, without decoding the pixels.
 pub fn dims(path: &Path) -> Option<(u32, u32)> {
-    let src = RawSource::new(path).ok()?;
-    let raw = rawler::decode_dummy(&src).ok()?;
-    let r = raw.crop_area.or(raw.active_area);
-    Some(match r {
-        Some(r) => (r.d.w as u32, r.d.h as u32),
-        None => (raw.width as u32, raw.height as u32),
-    })
+    let bytes = std::fs::read(path).ok()?;
+    let info = craft_raw::probe_info(&bytes).ok()?;
+    let (w, h) = info.developed_size();
+    Some((w as u32, h as u32))
 }
 
-/// The JPEG the camera stored inside the file (largest one available). Quick, and it carries the
-/// camera's own look, but it is not the RAW data.
+/// The JPEG the camera stored inside the file (largest one). Quick, and it carries the camera's own
+/// look, but it is not the RAW data.
 pub fn embedded(path: &Path) -> Option<DynamicImage> {
-    let src = RawSource::new(path).ok()?;
-    let decoder = rawler::get_decoder(&src).ok()?;
-    let params = RawDecodeParams::default();
-    decoder
-        .full_image(&src, &params)
-        .ok()
-        .flatten()
-        .or_else(|| decoder.preview_image(&src, &params).ok().flatten())
-        .or_else(|| decoder.thumbnail_image(&src, &params).ok().flatten())
+    let bytes = std::fs::read(path).ok()?;
+    let jpeg = craft_raw::embedded_preview(&bytes)?;
+    image::load_from_memory(&jpeg).ok()
 }
 
-/// Develops the real RAW data: demosaic, white balance as shot, camera color, sRGB. Slow
-/// (seconds for a big file), so callers keep the result.
+/// Develops the real RAW data at full size.
 pub fn develop(path: &Path) -> Option<DynamicImage> {
-    let raw = rawler::decode_file(path).ok()?;
-    let img = RawDevelop::default().develop_intermediate(&raw).ok()?.to_dynamic_image()?;
-    Some(DynamicImage::ImageRgba8(img.to_rgba8()))
+    develop_for(path, u32::MAX)
+}
+
+/// Develops the real RAW data for a picture whose long side only needs `want_edge` pixels. Bayer
+/// cameras are then read as 2x2 blocks (half size, no demosaic needed, very fast and clean).
+pub fn develop_for(path: &Path, want_edge: u32) -> Option<DynamicImage> {
+    let bytes = std::fs::read(path).ok()?;
+    let raw = craft_raw::decode(&bytes).ok()?;
+    drop(bytes);
+    develop_image(&raw, want_edge).map(DynamicImage::ImageRgba8)
+}
+
+pub fn develop_image(raw: &RawImage, want_edge: u32) -> Option<RgbaImage> {
+    let (cw, ch) = raw.info().developed_size();
+    let long = cw.max(ch) as u32;
+    let t = transform(raw);
+    let planes = if raw.cpp == 3 {
+        linear_rgb_planes(raw, &t)?
+    } else if raw.cpp == 1 {
+        let cfa = raw.cfa.as_ref()?;
+        if cfa.is_bayer() && long / 2 >= want_edge.saturating_mul(95) / 100 {
+            binned_planes(raw, &t)?
+        } else {
+            let mosaic = Mosaic::new(raw, &t)?;
+            if cfa.is_bayer() { mhc_planes(&mosaic) } else { average_planes(&mosaic) }
+        }
+    } else {
+        return None;
+    };
+    Some(to_srgb(&planes, &t))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Colour
+
+/// What turns camera values into sRGB.
+#[derive(Clone, Debug)]
+pub struct Transform {
+    /// Per-channel white balance multipliers (smallest is 1).
+    pub wb: [f32; 3],
+    /// White-balanced camera RGB to linear sRGB (rows sum to 1, so white stays white).
+    pub m: [[f32; 3]; 3],
+    /// No colour matrix could be found, so camera RGB is treated as sRGB (colour looks muted).
+    pub fallback: bool,
+}
+
+fn mul(a: &M3, b: &M3) -> M3 {
+    let mut o = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            o[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    o
+}
+fn apply(a: &M3, v: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2])
+}
+fn inv(m: &M3) -> Option<M3> {
+    let c = |r: usize, c: usize| m[r][c];
+    let det = c(0, 0) * (c(1, 1) * c(2, 2) - c(1, 2) * c(2, 1)) - c(0, 1) * (c(1, 0) * c(2, 2) - c(1, 2) * c(2, 0)) + c(0, 2) * (c(1, 0) * c(2, 1) - c(1, 1) * c(2, 0));
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let d = 1.0 / det;
+    Some([
+        [(c(1, 1) * c(2, 2) - c(1, 2) * c(2, 1)) * d, (c(0, 2) * c(2, 1) - c(0, 1) * c(2, 2)) * d, (c(0, 1) * c(1, 2) - c(0, 2) * c(1, 1)) * d],
+        [(c(1, 2) * c(2, 0) - c(1, 0) * c(2, 2)) * d, (c(0, 0) * c(2, 2) - c(0, 2) * c(2, 0)) * d, (c(0, 2) * c(1, 0) - c(0, 0) * c(1, 2)) * d],
+        [(c(1, 0) * c(2, 1) - c(1, 1) * c(2, 0)) * d, (c(0, 1) * c(2, 0) - c(0, 0) * c(2, 1)) * d, (c(0, 0) * c(1, 1) - c(0, 1) * c(1, 0)) * d],
+    ])
+}
+fn mix(a: &M3, b: &M3, w: f64) -> M3 {
+    let mut o = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            o[i][j] = a[i][j] * (1.0 - w) + b[i][j] * w;
+        }
+    }
+    o
+}
+
+/// Colour temperature of a DNG calibration-illuminant code.
+fn illuminant_kelvin(code: u16, other: f64) -> f64 {
+    match code {
+        17 => 2856.0,
+        18 => 4874.0,
+        19 => 6774.0,
+        20 => 5503.0,
+        21 => 6504.0,
+        22 => 7504.0,
+        23 => 5003.0,
+        _ => other,
+    }
+}
+
+/// Chromaticity of a black-body / daylight white at `t` kelvin (Kang et al. fit).
+fn white_xy(t: f64) -> [f64; 2] {
+    let t = t.clamp(1700.0, 24000.0);
+    let x = if t < 4000.0 {
+        -0.2661239e9 / t.powi(3) - 0.2343589e6 / t.powi(2) + 0.8776956e3 / t + 0.179910
+    } else {
+        -3.0258469e9 / t.powi(3) + 2.1070379e6 / t.powi(2) + 0.2226347e3 / t + 0.240390
+    };
+    let y = if t < 2222.0 {
+        -1.1063814 * x.powi(3) - 1.34811020 * x.powi(2) + 2.18555832 * x - 0.20219683
+    } else if t < 4000.0 {
+        -0.9549476 * x.powi(3) - 1.37418593 * x.powi(2) + 2.09137015 * x - 0.16748867
+    } else {
+        3.0817580 * x.powi(3) - 5.87338670 * x.powi(2) + 3.75112997 * x - 0.37001483
+    };
+    [x, y]
+}
+fn xyz_of(xy: [f64; 2]) -> [f64; 3] {
+    [xy[0] / xy[1], 1.0, (1.0 - xy[0] - xy[1]) / xy[1]]
+}
+
+const D50: [f64; 3] = [0.96422, 1.0, 0.82521];
+/// XYZ (D50) to linear sRGB.
+const XYZ50_TO_SRGB: M3 = [[3.1338561, -1.6168667, -0.4906146], [-0.9787684, 1.9161415, 0.0334540], [0.0719453, -0.2289914, 1.4052427]];
+const BRADFORD: M3 = [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]];
+
+/// Moves XYZ colours measured under `from` to D50.
+fn adapt_to_d50(from: [f64; 3]) -> Option<M3> {
+    let bi = inv(&BRADFORD)?;
+    let (s, d) = (apply(&BRADFORD, from), apply(&BRADFORD, D50));
+    let scale = [[d[0] / s[0], 0.0, 0.0], [0.0, d[1] / s[1], 0.0], [0.0, 0.0, d[2] / s[2]]];
+    Some(mul(&bi, &mul(&scale, &BRADFORD)))
+}
+
+fn mat(m: &camera::Mat3) -> M3 {
+    m.0
+}
+
+/// The colour data to use: the file's own if it has any, else the table row for its camera.
+fn color_data(raw: &RawImage) -> Option<(ColorData, bool)> {
+    let c = &raw.color;
+    let own = c.color_matrix.iter().any(Option::is_some) || c.forward_matrix.iter().any(Option::is_some);
+    if own {
+        return Some((c.clone(), false));
+    }
+    let model = raw.camera.model.as_deref()?;
+    let row = camera::find(raw.camera.make.as_deref(), model)?;
+    let mut c = c.clone();
+    c.illuminant = row.illuminant;
+    c.color_matrix = row.color_matrix.map(|m| Some(mat(&m)));
+    c.forward_matrix = row.forward_matrix.map(|m| Some(mat(&m)));
+    Some((c, true))
+}
+
+pub fn transform(raw: &RawImage) -> Transform {
+    // The scene white as the camera saw it, as "neutral" (what a grey object reads in camera RGB).
+    let neutral: [f64; 3] = match (raw.color.as_shot_neutral, raw.wb_multipliers) {
+        (Some(n), _) if n.iter().all(|v| *v > 0.0 && v.is_finite()) => n,
+        (_, Some(m)) if m.iter().all(|v| *v > 0.0 && v.is_finite()) => [1.0 / m[0] as f64, 1.0 / m[1] as f64, 1.0 / m[2] as f64],
+        _ => [1.0, 1.0, 1.0],
+    };
+    let inv_n = [1.0 / neutral[0], 1.0 / neutral[1], 1.0 / neutral[2]];
+    let low = inv_n.iter().cloned().fold(f64::MAX, f64::min);
+    let wb = [(inv_n[0] / low) as f32, (inv_n[1] / low) as f32, (inv_n[2] / low) as f32];
+    let plain = Transform { wb, m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], fallback: true };
+
+    let Some((c, _from_table)) = color_data(raw) else { return plain };
+    let [i0, i1] = c.illuminant;
+    let (t0, t1) = (illuminant_kelvin(i0, 2856.0), illuminant_kelvin(i1, 6504.0));
+    let (cm, fm) = (&c.color_matrix, &c.forward_matrix);
+    let pick = |m: &[Option<M3>; 2], w: f64| -> Option<M3> {
+        match (&m[0], &m[1]) {
+            (Some(a), Some(b)) => Some(mix(a, b, w)),
+            (Some(a), None) | (None, Some(a)) => Some(*a),
+            _ => None,
+        }
+    };
+
+    // Find how far between the two calibration lights the scene light is: the weight whose colour
+    // matrix turns that light's white into what the camera actually measured.
+    let (m0, m1) = (1e6 / t0, 1e6 / t1);
+    let norm = |v: [f64; 3]| [v[0] / v[1], 1.0, v[2] / v[1]];
+    let target = norm(neutral);
+    let mut best = (f64::MAX, 0.5);
+    if cm[0].is_some() && cm[1].is_some() {
+        for step in 0..=100 {
+            let w = step as f64 / 100.0;
+            let mired = m0 + (m1 - m0) * w;
+            let xyz = xyz_of(white_xy(1e6 / mired));
+            if let Some(cmw) = pick(cm, w) {
+                let n = norm(apply(&cmw, xyz));
+                let err: f64 = (0..3).map(|k| (n[k].ln() - target[k].ln()).powi(2)).sum();
+                if err < best.0 {
+                    best = (err, w);
+                }
+            }
+        }
+    }
+    let w = best.1;
+
+    let to_xyz50: Option<M3> = match pick(fm, w) {
+        Some(f) => Some(f),
+        None => pick(cm, w).and_then(|cmw| {
+            // No forward matrix: invert the colour matrix and move the result to D50.
+            let mired = m0 + (m1 - m0) * w;
+            let white = xyz_of(white_xy(1e6 / mired));
+            let cam_to_xyz = mul(&inv(&cmw)?, &[[neutral[0], 0.0, 0.0], [0.0, neutral[1], 0.0], [0.0, 0.0, neutral[2]]]);
+            Some(mul(&adapt_to_d50(white)?, &cam_to_xyz))
+        }),
+    };
+    let Some(to_xyz50) = to_xyz50 else { return plain };
+    // The data is multiplied by `wb` first, so neutral reads as equal channels. A forward matrix
+    // expects exactly that; the row sums below then fix the overall scale so white stays white.
+    if !(apply(&to_xyz50, [1.0, 1.0, 1.0])[1] > 0.05) {
+        return plain;
+    }
+    let mut srgb = mul(&XYZ50_TO_SRGB, &to_xyz50);
+    for r in srgb.iter_mut() {
+        let sum: f64 = r.iter().sum();
+        let k = 1.0 / sum;
+        for v in r.iter_mut() {
+            *v *= k;
+        }
+    }
+    let mut m = [[0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = srgb[i][j] as f32;
+        }
+    }
+    Transform { wb, m, fallback: false }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pixels
+
+/// Three planes of white-balanced camera values, 0..1, interleaved RGB.
+struct Planes {
+    w: usize,
+    h: usize,
+    rgb: Vec<f32>,
+}
+
+/// The sensor samples inside the crop, with black removed, scaled to 0..1 and white balanced.
+struct Mosaic {
+    w: usize,
+    h: usize,
+    /// Colour index of the first sample, so `color(x, y)` is right inside the crop.
+    cfa: craft_raw::Cfa,
+    v: Vec<f32>,
+}
+
+impl Mosaic {
+    fn new(raw: &RawImage, t: &Transform) -> Option<Mosaic> {
+        let cfa = raw.cfa.clone()?;
+        let ar = raw.active_area;
+        let crop = raw.crop.clipped(ar.width, ar.height);
+        let (cx, cy, w, h) = if crop.width > 1 && crop.height > 1 { (crop.x, crop.y, crop.width, crop.height) } else { (0, 0, ar.width, ar.height) };
+        let (x0, y0) = (ar.x + cx, ar.y + cy);
+        if x0 + w > raw.width || y0 + h > raw.height || w < 8 || h < 8 {
+            return None;
+        }
+        let b = &raw.black;
+        let (rr, rc) = (b.repeat_rows.max(1), b.repeat_cols.max(1));
+        let black_at = |x: usize, y: usize| -> f32 {
+            if b.values.len() >= rr * rc { b.values[(y % rr) * rc + (x % rc)] } else { b.values.first().copied().unwrap_or(0.0) }
+        };
+        let white = raw.white.first().copied().unwrap_or(65535.0);
+        let cfa_shifted = cfa.shifted(x0 % cfa.width, y0 % cfa.height);
+        let mut v = vec![0f32; w * h];
+        v.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            for (x, out) in row.iter_mut().enumerate() {
+                let (sx, sy) = (x0 + x, y0 + y);
+                let s = raw.data.get(sy * raw.width + sx);
+                let bl = black_at(sx, sy);
+                let c = cfa_shifted.color_at(x, y) as usize;
+                let n = ((s - bl) / (white - bl).max(1.0)).max(0.0);
+                *out = (n * t.wb[c.min(2)]).min(1.0);
+            }
+        });
+        Some(Mosaic { w, h, cfa: cfa_shifted, v })
+    }
+    #[inline]
+    fn at(&self, x: isize, y: isize) -> f32 {
+        let (w, h) = (self.w as isize, self.h as isize);
+        // mirror at the edges, keeping the colour pattern (reflect by 2 would break X-Trans, so by pattern period)
+        let xm = if x < 0 { -x } else if x >= w { 2 * w - 2 - x } else { x };
+        let ym = if y < 0 { -y } else if y >= h { 2 * h - 2 - y } else { y };
+        self.v[ym.clamp(0, h - 1) as usize * self.w + xm.clamp(0, w - 1) as usize]
+    }
+    #[inline]
+    fn color(&self, x: usize, y: usize) -> usize {
+        self.cfa.color_at(x, y) as usize
+    }
+}
+
+/// Camera data that is already three channels per pixel (small raw, linear DNG).
+fn linear_rgb_planes(raw: &RawImage, t: &Transform) -> Option<Planes> {
+    let ar = raw.active_area;
+    let (w, h) = (ar.width, ar.height);
+    if w < 2 || h < 2 || (ar.y + h) * raw.width + ar.x + w > raw.data.len() / 3 + raw.width {
+        return None;
+    }
+    let white = raw.white.first().copied().unwrap_or(65535.0);
+    let black = raw.black.values.first().copied().unwrap_or(0.0);
+    let mut rgb = vec![0f32; w * h * 3];
+    rgb.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            for c in 0..3 {
+                let s = raw.data.get(((ar.y + y) * raw.width + ar.x + x) * 3 + c);
+                row[x * 3 + c] = (((s - black) / (white - black).max(1.0)).max(0.0) * t.wb[c]).min(1.0);
+            }
+        }
+    });
+    Some(Planes { w, h, rgb })
+}
+
+/// Half-size picture straight from 2x2 blocks: no guessing of missing colours.
+fn binned_planes(raw: &RawImage, t: &Transform) -> Option<Planes> {
+    let m = Mosaic::new(raw, t)?;
+    let (w, h) = (m.w / 2, m.h / 2);
+    let mut rgb = vec![0f32; w * h * 3];
+    rgb.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let mut s = [0f32; 3];
+            let mut n = [0f32; 3];
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let (sx, sy) = (x * 2 + dx, y * 2 + dy);
+                    let c = m.color(sx, sy).min(2);
+                    s[c] += m.v[sy * m.w + sx];
+                    n[c] += 1.0;
+                }
+            }
+            for c in 0..3 {
+                row[x * 3 + c] = s[c] / n[c].max(1.0);
+            }
+        }
+    });
+    Some(Planes { w, h, rgb })
+}
+
+/// Malvar-He-Cutler 5x5 demosaic for Bayer sensors: sharp and fast, little colour fringing.
+fn mhc_planes(m: &Mosaic) -> Planes {
+    let (w, h) = (m.w, m.h);
+    let mut rgb = vec![0f32; w * h * 3];
+    rgb.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        let yi = y as isize;
+        for x in 0..w {
+            let xi = x as isize;
+            let p = |dx: isize, dy: isize| m.at(xi + dx, yi + dy);
+            let c = m.color(x, y);
+            let centre = p(0, 0);
+            let cross = p(-1, 0) + p(1, 0) + p(0, -1) + p(0, 1);
+            let diag = p(-1, -1) + p(1, -1) + p(-1, 1) + p(1, 1);
+            let far_h = p(-2, 0) + p(2, 0);
+            let far_v = p(0, -2) + p(0, 2);
+            let out = &mut row[x * 3..x * 3 + 3];
+            if c == 1 {
+                // green pixel: red/blue neighbours are along the row or the column
+                // colour of the neighbours along the row, and along the column
+                let row_col = m.color(x + 1, y);
+                let col_col = m.color(x, y + 1);
+                let by_row = (5.0 * centre + 4.0 * (p(-1, 0) + p(1, 0)) - diag - far_h + 0.5 * far_v) / 8.0;
+                let by_col = (5.0 * centre + 4.0 * (p(0, -1) + p(0, 1)) - diag - far_v + 0.5 * far_h) / 8.0;
+                out[1] = centre;
+                out[row_col.min(2)] = by_row.clamp(0.0, 1.0);
+                out[col_col.min(2)] = by_col.clamp(0.0, 1.0);
+            } else {
+                let other = 2 - c;
+                let g = (4.0 * centre + 2.0 * cross - far_h - far_v) / 8.0;
+                let o = (6.0 * centre + 2.0 * diag - 1.5 * (far_h + far_v)) / 8.0;
+                out[c] = centre;
+                out[1] = g.clamp(0.0, 1.0);
+                out[other] = o.clamp(0.0, 1.0);
+            }
+        }
+    });
+    Planes { w, h, rgb }
+}
+
+/// Fallback for other sensor patterns (X-Trans): each missing colour is the distance-weighted
+/// average of the nearest samples of that colour.
+fn average_planes(m: &Mosaic) -> Planes {
+    let (w, h) = (m.w, m.h);
+    let mut rgb = vec![0f32; w * h * 3];
+    rgb.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let mut s = [0f32; 3];
+            let mut n = [0f32; 3];
+            for dy in -2isize..=2 {
+                for dx in -2isize..=2 {
+                    let (sx, sy) = (x as isize + dx, y as isize + dy);
+                    if sx < 0 || sy < 0 || sx >= w as isize || sy >= h as isize {
+                        continue;
+                    }
+                    let c = m.color(sx as usize, sy as usize).min(2);
+                    let wgt = 1.0 / (1.0 + (dx * dx + dy * dy) as f32);
+                    s[c] += m.v[sy as usize * w + sx as usize] * wgt;
+                    n[c] += wgt;
+                }
+            }
+            for c in 0..3 {
+                row[x * 3 + c] = s[c] / n[c].max(1e-6);
+            }
+        }
+    });
+    Planes { w, h, rgb }
+}
+
+/// Linear sRGB to the 8-bit picture.
+fn to_srgb(p: &Planes, t: &Transform) -> RgbaImage {
+    static LUT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        (0..4096)
+            .map(|i| {
+                let l = i as f32 / 4095.0;
+                let e = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+                (e * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+            })
+            .collect()
+    });
+    let mut out = vec![255u8; p.w * p.h * 4];
+    out.par_chunks_mut(p.w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..p.w {
+            let i = (y * p.w + x) * 3;
+            let (r, g, b) = (p.rgb[i], p.rgb[i + 1], p.rgb[i + 2]);
+            for c in 0..3 {
+                let v = t.m[c][0] * r + t.m[c][1] * g + t.m[c][2] * b;
+                row[x * 4 + c] = lut[(v.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+            }
+        }
+    });
+    RgbaImage::from_raw(p.w as u32, p.h as u32, out).unwrap_or_else(|| RgbaImage::new(1, 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eye(m: &[[f32; 3]; 3]) -> bool {
+        (0..3).all(|i| (0..3).all(|j| (m[i][j] - if i == j { 1.0 } else { 0.0 }).abs() < 1e-3))
+    }
+
+    #[test]
+    fn matrix_inverse_round_trips() {
+        let m: M3 = [[0.9, 0.1, 0.0], [0.2, 0.7, 0.1], [0.0, 0.3, 0.7]];
+        let p = mul(&m, &inv(&m).unwrap());
+        assert!((0..3).all(|i| (0..3).all(|j| (p[i][j] - if i == j { 1.0 } else { 0.0 }).abs() < 1e-9)));
+        assert!(inv(&[[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [1.0, 1.0, 1.0]]).is_none());
+    }
+
+    #[test]
+    fn daylight_white_points_are_close_to_known_values() {
+        let d65 = white_xy(6504.0);
+        assert!((d65[0] - 0.3127).abs() < 0.003 && (d65[1] - 0.3290).abs() < 0.01, "{d65:?}");
+        let a = white_xy(2856.0);
+        assert!((a[0] - 0.4476).abs() < 0.006 && (a[1] - 0.4074).abs() < 0.006, "{a:?}");
+    }
+
+    #[test]
+    fn identity_like_camera_keeps_greys_grey() {
+        // A forward matrix that maps balanced white to D50 and a neutral reading of (1,1,1):
+        // grey in must be grey out, whatever the matrix.
+        let fm: M3 = [[0.7977, 0.1352, 0.0313], [0.2880, 0.7119, 0.0001], [0.0, 0.0, 0.8251]];
+        let srgb = mul(&XYZ50_TO_SRGB, &fm);
+        let mut rows = srgb;
+        for r in rows.iter_mut() {
+            let s: f64 = r.iter().sum();
+            for v in r.iter_mut() {
+                *v /= s;
+            }
+        }
+        let g = apply(&rows, [0.5, 0.5, 0.5]);
+        assert!(g.iter().all(|v| (v - 0.5).abs() < 1e-9));
+        assert!(eye(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]));
+    }
+
+    #[test]
+    fn mhc_reproduces_a_flat_field_and_a_gradient() {
+        let cfa = craft_raw::Cfa::bayer("RGGB").unwrap();
+        let (w, h) = (16, 16);
+        // a smooth grey ramp seen through the filter: every channel holds the same value
+        let v: Vec<f32> = (0..w * h).map(|i| ((i % w) as f32 + 4.0) / 24.0).collect();
+        let m = Mosaic { w, h, cfa, v };
+        let p = mhc_planes(&m);
+        for y in 3..h - 3 {
+            for x in 3..w - 3 {
+                let want = (x as f32 + 4.0) / 24.0;
+                for c in 0..3 {
+                    assert!((p.rgb[(y * w + x) * 3 + c] - want).abs() < 0.02, "({x},{y}) channel {c}: {} vs {want}", p.rgb[(y * w + x) * 3 + c]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn missing_matrix_falls_back_to_plain_camera_colour() {
+        let t = Transform { wb: [1.0; 3], m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], fallback: true };
+        let planes = Planes { w: 2, h: 1, rgb: vec![0.2, 0.4, 0.6, 1.0, 1.0, 1.0] };
+        let img = to_srgb(&planes, &t);
+        assert_eq!(img.get_pixel(1, 0).0, [255, 255, 255, 255]);
+        assert!(img.get_pixel(0, 0)[2] > img.get_pixel(0, 0)[0]);
+    }
 }

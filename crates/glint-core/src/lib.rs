@@ -1,6 +1,7 @@
 //! Glint's engine: the photo catalog, folder import, EXIF reading and thumbnails.
 //! Nothing here touches the original files; they are only ever read.
 
+pub mod camera;
 pub mod catalog;
 pub mod develop;
 pub mod heic;

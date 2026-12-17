@@ -68,7 +68,7 @@ fn raw_proxy(p: &Photo) -> Option<DynamicImage> {
         return Some(img);
     }
     let path = Path::new(&p.path);
-    let Some(full) = rawdev::develop(path) else { return rawdev::embedded(path).or_else(|| embedded_preview(path)) };
+    let Some(full) = rawdev::develop_for(path, RAW_EDGE) else { return rawdev::embedded(path).or_else(|| embedded_preview(path)) };
     let small = full.thumbnail(RAW_EDGE, RAW_EDGE).to_rgba8();
     let out = DynamicImage::ImageRgba8(develop::render(&small, &develop::raw_baseline(&small)));
     if let Some(f) = &file {

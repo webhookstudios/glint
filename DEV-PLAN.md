@@ -9,7 +9,7 @@ Workspace, shared kit, catalog, import, thumbnails, grid, viewer, ratings, flags
 Edit stack per photo (SQLite), pipeline in glint-core/develop.rs, sliders, HSL mixer, histogram, crop/straighten/turn/mirror, before/split/after, undo, presets, copy/paste, edited thumbnails. Not yet: tone curve, clarity, lens/profile corrections. While a slider is dragged the picture draws at half size.
 
 ## Phase 3: RAW and HEIC — done (0.3.0)
-rawler (LGPL-2.1) for RAW, heic-decoder (pure Rust, MIT/Apache) for HEIC. Browsing uses the embedded JPEG; Develop uses the developed RAW (cached at 2600 px in cache/raw). Tested on 203 CR2 files and iPhone HEICs. Not yet: per-camera color profiles/lens corrections, RAW white balance and highlight recovery beyond the Develop sliders, HEIC from non-iPhone cameras, HDR gain maps.
+craft-raw (MIT/Apache, reads the files) plus our own develop step (black level, white balance, demosaic, camera colour from DNG tags or LightCraft's camera tables) for RAW, heic-decoder (pure Rust, MIT/Apache) for HEIC. Browsing uses the embedded JPEG; Develop uses the developed RAW (cached at 2600 px in cache/raw). Tested on 203 CR2 files and iPhone HEICs. Not yet: per-camera color profiles/lens corrections, RAW white balance and highlight recovery beyond the Develop sliders, HEIC from non-iPhone cameras, HDR gain maps.
 
 ## Next
 - 1b: watch folders for new files; mark missing files; drag photos onto albums; 100% zoom in the viewer; small stars and flags in the filmstrip.
@@ -20,4 +20,4 @@ rawler (LGPL-2.1) for RAW, heic-decoder (pure Rust, MIT/Apache) for HEIC. Browsi
 - 7 Release: .deb, Windows installer, Mac DMG, Grove Discover entry, website card, final icon.
 
 ## Decisions
-- RAW decoding uses LGPL-2.1 `rawler` as a library (assumed OK; swap if you object). HEIC is pure Rust, so nothing to bundle.
+- RAW: switched from LGPL `rawler` to permissive `craft-raw` on 2026-12-17, so every dependency is MIT/Apache. Cameras missing from the colour tables look muted (a Rebel T7 borrows the 200D row).

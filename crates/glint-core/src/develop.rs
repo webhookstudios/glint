@@ -544,7 +544,7 @@ pub fn raw_baseline(img: &RgbaImage) -> Edit {
     let p95 = lumas[(lumas.len() as f32 * 0.95) as usize].max(0.05);
     let by_median = (0.45f32.powf(2.2) / median.powf(2.2)).log2();
     let by_bright = (0.93f32.powf(2.2) / p95.powf(2.2)).log2();
-    Edit { exposure: by_median.max(by_bright).clamp(0.0, 1.8), contrast: 14.0, shadows: 20.0, highlights: -28.0, ..Default::default() }
+    Edit { exposure: by_median.max(by_bright).clamp(0.0, 1.8), contrast: 22.0, shadows: 14.0, highlights: -28.0, ..Default::default() }
 }
 
 /// 64-bin histograms of red, green, blue and brightness.

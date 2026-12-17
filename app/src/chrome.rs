@@ -116,7 +116,7 @@ pub fn show_dialogs(ctx: &egui::Context, s: &mut Studio) {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Your originals are never changed. Glint keeps its list of photos, ratings and albums in its own file.").small().color(p.muted));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Part of the Sedge family of webhookstudios apps. MIT license. Fonts: Young Serif and Public Sans (OFL). Icons: Phosphor (MIT). Camera RAW reading: rawler (LGPL-2.1). HEIC reading: heic-decoder (MIT or Apache-2.0).").small().color(p.muted));
+                    ui.label(RichText::new("Part of the Sedge family of webhookstudios apps. MIT license. Fonts: Young Serif and Public Sans (OFL). Icons: Phosphor (MIT). Camera RAW: craft-raw and LightCraft colour tables (MIT or Apache-2.0). HEIC reading: heic-decoder (MIT or Apache-2.0).").small().color(p.muted));
                 });
             } else {
                 shortcuts(ui);
