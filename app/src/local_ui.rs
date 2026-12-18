@@ -294,17 +294,10 @@ pub fn overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
 
 // ---- panel ---------------------------------------------------------------------------------------
 
-fn value_slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, scale: f32, unit: &str) {
-    let p = kit::palette(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(13.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{:.0}{unit}", *v * scale)).size(12.5).color(p.muted));
-        });
-    });
-    ui.spacing_mut().slider_width = ui.available_width() - 4.0;
-    ui.add(egui::Slider::new(v, range).show_value(false));
-    ui.add_space(2.0);
+fn value_slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, scale: f32, _unit: &str) {
+    let mut shown = *v * scale;
+    crate::develop_ui::slider_plain(ui, label, &mut shown, (*range.start() * scale)..=(*range.end() * scale), 1.0, 0);
+    *v = shown / scale;
 }
 
 fn adj_slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, decimals: usize) {
@@ -312,10 +305,7 @@ fn adj_slider(ui: &mut Ui, label: &str, v: &mut f32, range: std::ops::RangeInclu
 }
 
 fn small_header(ui: &mut Ui, text: &str) {
-    let p = kit::palette(ui.ctx());
-    ui.add_space(6.0);
-    ui.label(RichText::new(text).small().color(p.muted));
-    ui.add_space(2.0);
+    crate::develop_ui::head(ui, text, false);
 }
 
 fn new_name(locals: &[Local], base: &str) -> String {
@@ -325,14 +315,13 @@ fn new_name(locals: &[Local], base: &str) -> String {
 
 pub fn panel(ui: &mut Ui, dev: &mut Dev) {
     let p = kit::palette(ui.ctx());
-    ui.label(kit::display("Local edits", 17.0));
-    ui.add_space(4.0);
+    crate::develop_ui::pane_title(ui, "Local edits");
     ui.label(RichText::new("Change just part of the picture.").small().color(p.muted));
 
     small_header(ui, "Add a mask");
     let mut add: Option<Shape> = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         if ui.button(format!("{}  Brush", icons::PAINT_BRUSH)).on_hover_text("Paint the area to change").clicked() {
             add = Some(Shape::Brush { strokes: Vec::new() });
         }
@@ -390,13 +379,11 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
     if let Some(i) = dev.local.sel
         && i < dev.edit.locals.len()
     {
-        ui.add_space(8.0);
-        ui.separator();
         ui.add_space(6.0);
         let brush_cfg = &mut dev.local.brush;
         let l = &mut dev.edit.locals[i];
-        ui.label(RichText::new(format!("{}: {}", l.kind(), l.name)).strong());
-        ui.add_space(4.0);
+        ui.label(RichText::new(&l.name).strong().size(13.5));
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.checkbox(&mut l.invert, "Invert");
             ui.checkbox(&mut dev.local.show_mask, "Show mask");
@@ -435,8 +422,11 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
                 ui.label(RichText::new("Drag the centre to move it and the side dots to resize.").small().color(p.muted));
             }
         }
-        small_header(ui, "What it changes");
+        let dirty = !l.adj.is_zero();
         let a = &mut l.adj;
+        if crate::develop_ui::head(ui, "What it changes", dirty) {
+            *a = Default::default();
+        }
         adj_slider(ui, "Temperature", &mut a.temp, -100.0..=100.0, 1.0, 0);
         adj_slider(ui, "Tint", &mut a.tint, -100.0..=100.0, 1.0, 0);
         adj_slider(ui, "Exposure", &mut a.exposure, -4.0..=4.0, 0.01, 2);
@@ -447,17 +437,10 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
         adj_slider(ui, "Blacks", &mut a.blacks, -100.0..=100.0, 1.0, 0);
         adj_slider(ui, "Vibrance", &mut a.vibrance, -100.0..=100.0, 1.0, 0);
         adj_slider(ui, "Saturation", &mut a.saturation, -100.0..=100.0, 1.0, 0);
-        if ui.small_button("Reset this mask's changes").clicked() {
-            *a = Default::default();
-        }
     }
 
     // Spot removal.
-    ui.add_space(10.0);
-    ui.separator();
-    ui.add_space(6.0);
-    ui.label(RichText::new("Spot removal").strong());
-    ui.add_space(4.0);
+    crate::develop_ui::head(ui, "Spot removal", false);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let on = dev.local.tool == Tool::Spot;
@@ -515,11 +498,6 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
         });
     }
 
-    ui.add_space(12.0);
-    if kit::suggested_button(ui, "Done").clicked() {
-        dev.local_mode = false;
-        dev.local.tool = Tool::Move;
-    }
     ui.add_space(6.0);
     ui.label(RichText::new("Masks and spots follow the finished picture, so set the crop first.").small().color(p.muted));
     let _ = Sense::hover();

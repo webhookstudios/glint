@@ -1,4 +1,11 @@
-# Glint 0.9.0
+# Glint 0.9.1
+
+The Crop and Local edits panes now match the new Develop screen: serif titles, section headings
+with Reset links, and the same compact sliders. Straighten, brush size, feather, flow and spot
+settings use them too. The mask buttons wrap instead of running off the pane, and the extra Done
+buttons in these panes are gone (switch tools on the rail, or use Done in the top bar).
+
+## Glint 0.9.0
 
 A calmer, more professional Develop screen. A tool rail runs down the left edge (Edit, Crop,
 Local edits, Presets, History, and the Assistant). The Edit pane has a serif title, a histogram

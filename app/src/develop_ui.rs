@@ -227,17 +227,22 @@ fn crop_overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
 // ---- right panel -------------------------------------------------------------------------------
 
 pub(crate) fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize) {
-    slider_with(ui, label, v, range, step, decimals, None);
+    slider_with(ui, label, v, range, step, decimals, None, false);
+}
+
+/// Like `slider`, for settings that have no neutral middle (sizes, opacity): shown as a plain number.
+pub(crate) fn slider_plain(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize) {
+    slider_with(ui, label, v, range, step, decimals, None, true);
 }
 
 /// A slider whose track shows the colors the setting moves between (temperature, tint).
 fn slider_grad(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize, ends: [Color32; 3]) {
-    slider_with(ui, label, v, range, step, decimals, Some(ends));
+    slider_with(ui, label, v, range, step, decimals, Some(ends), false);
 }
 
 /// One compact row: the name, a thin track (filled from the middle for settings that go both
 /// ways) and the value. Drag anywhere on the row; double-click puts it back to zero.
-fn slider_with(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize, grad: Option<[Color32; 3]>) {
+fn slider_with(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize, grad: Option<[Color32; 3]>, plain: bool) {
     let p = kit::palette(ui.ctx());
     let (lo, hi) = (*range.start(), *range.end());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
@@ -253,9 +258,11 @@ fn slider_with(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>
         *v = snapped.clamp(lo, hi);
     }
     if resp.double_clicked() {
-        *v = 0.0f32.clamp(lo, hi);
+        if !plain {
+            *v = 0.0f32.clamp(lo, hi);
+        }
     }
-    let changed = *v != 0.0;
+    let changed = plain || *v != 0.0;
     let at = |x: f32| track.left() + (x - lo) / (hi - lo) * track.width();
     let paint = ui.painter();
     paint.text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), if changed { p.fg } else { p.muted });
@@ -281,14 +288,16 @@ fn slider_with(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>
     let hot = resp.hovered() || resp.dragged();
     paint.circle_filled(Pos2::new(at(*v), track.center().y), if hot { 6.5 } else { 5.5 }, p.header_bg);
     paint.circle_stroke(Pos2::new(at(*v), track.center().y), if hot { 6.5 } else { 5.5 }, Stroke::new(1.6, if changed { p.accent } else { p.muted }));
-    let text = if !changed { format!("{:.*}", decimals, 0.0) } else { format!("{:+.*}", decimals, *v) };
+    let text = if plain {
+        format!("{:.*}", decimals, *v)
+    } else if !changed { format!("{:.*}", decimals, 0.0) } else { format!("{:+.*}", decimals, *v) };
     paint.text(Pos2::new(rect.right(), rect.center().y), Align2::RIGHT_CENTER, text, FontId::proportional(12.0), if changed { p.accent } else { p.muted });
     resp.on_hover_text("Drag to change. Double-click to reset.");
 }
 
 /// A bold section title with a Reset link when something in it was changed. True when Reset was
 /// clicked.
-fn head(ui: &mut Ui, title: &str, dirty: bool) -> bool {
+pub(crate) fn head(ui: &mut Ui, title: &str, dirty: bool) -> bool {
     let p = kit::palette(ui.ctx());
     let mut reset = false;
     ui.add_space(8.0);
@@ -350,7 +359,7 @@ pub fn show_rail(ui: &mut Ui, s: &mut Studio) {
 }
 
 /// A serif title for a pane, like the Quill and Dais panes have.
-fn pane_title(ui: &mut Ui, text: &str) {
+pub(crate) fn pane_title(ui: &mut Ui, text: &str) {
     ui.label(kit::display(text, 19.0));
     ui.add_space(4.0);
 }
@@ -778,12 +787,11 @@ fn histogram(ui: &mut Ui, dev: &Dev) {
 
 fn crop_panel(ui: &mut Ui, dev: &mut Dev) {
     let p = kit::palette(ui.ctx());
-    ui.label(kit::display("Crop and straighten", 17.0));
-    ui.add_space(6.0);
+    pane_title(ui, "Crop");
     let size = (dev.canvas.0 as f32, dev.canvas.1 as f32);
     let canvas_aspect = size.0 / size.1.max(1.0);
     let mut chosen: Option<Aspect> = None;
-    ui.label(RichText::new("Shape").small().color(p.muted));
+    head(ui, "Shape", false);
     ui.horizontal_wrapped(|ui| {
         for (label, a) in [
             ("Free", Aspect::Free),
@@ -817,7 +825,7 @@ fn crop_panel(ui: &mut Ui, dev: &mut Dev) {
             dev.edit.crop = Some([f[0] / size.0, f[1] / size.1, f[2] / size.0, f[3] / size.1]);
         }
     }
-    ui.add_space(8.0);
+    head(ui, "Rotate and flip", false);
     ui.horizontal(|ui| {
         if kit::icon_button(ui, icons::ARROW_ARC_LEFT, "Turn left").clicked() {
             dev.edit.rot90 = (dev.edit.rot90 + 3) % 4;
@@ -843,19 +851,11 @@ fn crop_panel(ui: &mut Ui, dev: &mut Dev) {
             dev.edit.crop = Some([f[0] / size.0, f[1] / size.1, f[2] / size.0, f[3] / size.1]);
         }
     });
-    ui.add_space(10.0);
-    let before = dev.edit.angle;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Straighten").size(13.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{:+.1}°", dev.edit.angle)).size(12.5).color(if dev.edit.angle != 0.0 { p.accent } else { p.muted }));
-        });
-    });
-    ui.spacing_mut().slider_width = ui.available_width() - 4.0;
-    let r = ui.add(egui::Slider::new(&mut dev.edit.angle, -45.0..=45.0).show_value(false).step_by(0.1));
-    if r.double_clicked() {
+    if head(ui, "Straighten", dev.edit.angle != 0.0) {
         dev.edit.angle = 0.0;
     }
+    let before = dev.edit.angle;
+    slider(ui, "Angle", &mut dev.edit.angle, -45.0..=45.0, 0.1, 1);
     if dev.edit.angle != before {
         // Keep the crop inside the straightened picture unless the person has drawn their own.
         let old_fit = develop::inscribed_crop(size.0, size.1, before);
@@ -866,17 +866,12 @@ fn crop_panel(ui: &mut Ui, dev: &mut Dev) {
             dev.edit.crop = Some(develop::inscribed_crop(size.0, size.1, dev.edit.angle));
         }
     }
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if ui.button("Reset crop").clicked() {
-            dev.edit.crop = None;
-            dev.edit.angle = 0.0;
-            dev.aspect = Aspect::Free;
-        }
-        if kit::suggested_button(ui, "Done").clicked() {
-            dev.crop_mode = false;
-        }
-    });
+    ui.add_space(12.0);
+    if ui.add_enabled(dev.edit.crop.is_some() || dev.edit.angle != 0.0, egui::Button::new("Reset crop")).clicked() {
+        dev.edit.crop = None;
+        dev.edit.angle = 0.0;
+        dev.aspect = Aspect::Free;
+    }
     ui.add_space(8.0);
     ui.label(RichText::new("Drag the corners or edges. Drag inside to move the crop.").small().color(p.muted));
     let _ = (Margin::ZERO, widgets::GOLD);
@@ -1159,6 +1154,17 @@ mod snapshots {
         let d = s.dev.as_mut().unwrap();
         d.crop_mode = false;
         d.local_mode = true;
+        d.edit.crop = Some([0.1, 0.1, 0.9, 0.9]);
+        d.edit.angle = 2.5;
+        d.local_mode = false;
+        d.crop_mode = true;
+        shot(&ctx, &mut s, &mut r, "08b-crop-set", &dir);
+        let d = s.dev.as_mut().unwrap();
+        d.crop_mode = false;
+        d.local_mode = true;
+        d.edit.locals.push(glint_core::local::Local::new(glint_core::local::Shape::Radial { c: [0.5, 0.5], r: [0.28, 0.2], angle: 0.0, feather: 0.5 }, "Radial 1"));
+        d.edit.locals[0].adj.exposure = 0.6;
+        d.local.sel = Some(0);
         shot(&ctx, &mut s, &mut r, "09-masks", &dir);
     }
 }
