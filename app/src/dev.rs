@@ -81,6 +81,9 @@ pub struct Dev {
     sent: Option<(Edit, bool, bool, bool, bool)>,
     /// Show where the picture is blown out (red) or pure black (blue).
     pub clip: bool,
+    /// Named saved looks for this photo (id, name, created, edit); None until loaded.
+    pub snaps: Option<Vec<(i64, String, i64, Edit)>>,
+    pub snap_name: String,
     pub clip_tex: Option<egui::TextureHandle>,
     pub after: Option<egui::TextureHandle>,
     pub before: Option<egui::TextureHandle>,
@@ -207,6 +210,8 @@ impl Dev {
             tab: 0,
             sample: None,
             clip: false,
+            snaps: None,
+            snap_name: String::new(),
             clip_tex: None,
             last_change: Instant::now(),
             raw: photo.raw,

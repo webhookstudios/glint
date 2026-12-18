@@ -166,6 +166,10 @@ impl Catalog {
              CREATE TABLE IF NOT EXISTS edits(
                photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
                json TEXT NOT NULL, updated INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS snapshots(
+               id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+               name TEXT NOT NULL, json TEXT NOT NULL, created INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS snapshots_photo ON snapshots(photo_id);
              CREATE TABLE IF NOT EXISTS albums(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
              CREATE TABLE IF NOT EXISTS album_photos(
                album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
@@ -304,6 +308,27 @@ impl Catalog {
         }
     }
 
+    /// Keeps a named copy of a photo's whole edit so it can be come back to later.
+    pub fn add_snapshot(&self, photo_id: i64, name: &str, edit: &crate::develop::Edit) -> Option<i64> {
+        let name = name.trim();
+        let name = if name.is_empty() { "Snapshot" } else { name };
+        let json = serde_json::to_string(edit).ok()?;
+        self.db.execute("INSERT INTO snapshots(photo_id,name,json,created) VALUES(?1,?2,?3,?4)", params![photo_id, name, json, crate::now()]).ok()?;
+        Some(self.db.last_insert_rowid())
+    }
+
+    /// A photo's snapshots, newest first: (id, name, created, edit).
+    pub fn snapshots(&self, photo_id: i64) -> Vec<(i64, String, i64, crate::develop::Edit)> {
+        let Ok(mut st) = self.db.prepare("SELECT id,name,created,json FROM snapshots WHERE photo_id=?1 ORDER BY id DESC") else { return Vec::new() };
+        st.query_map([photo_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))
+            .map(|rows| rows.filter_map(Result::ok).filter_map(|(id, n, c, j)| Some((id, n, c, serde_json::from_str(&j).ok()?))).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn delete_snapshot(&self, id: i64) {
+        let _ = self.db.execute("DELETE FROM snapshots WHERE id=?1", [id]);
+    }
+
     /// Takes photos out of the catalog. The files on disk are not touched.
     pub fn remove(&self, ids: &[i64]) {
         if let Ok(mut st) = self.db.prepare("DELETE FROM photos WHERE id=?1") {
@@ -381,6 +406,26 @@ mod tests {
         c.insert(&photo("b.jpg", "/p/trip", 1_600_000_000)).unwrap();
         c.insert(&Photo { camera: "Nikon Z6".into(), ..photo("c.jpg", "/p/home", 1_500_000_000) }).unwrap();
         c
+    }
+
+    #[test]
+    fn snapshots_are_kept_per_photo_newest_first_and_go_with_the_photo() {
+        let c = sample();
+        let ids: Vec<i64> = c.query(&Filter::default()).into_iter().map(|p| p.id).collect();
+        let warm = crate::develop::Edit { temp: 30.0, crop: Some([0.1, 0.1, 0.8, 0.8]), ..Default::default() };
+        let cool = crate::develop::Edit { temp: -30.0, ..Default::default() };
+        let a = c.add_snapshot(ids[0], "Warm", &warm).unwrap();
+        c.add_snapshot(ids[0], "  ", &cool).unwrap();
+        c.add_snapshot(ids[1], "Other photo", &cool).unwrap();
+        let list = c.snapshots(ids[0]);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].1, "Snapshot", "a blank name gets a default");
+        assert_eq!(list[1].1, "Warm");
+        assert_eq!(list[1].3, warm, "the whole edit, crop included, comes back");
+        c.delete_snapshot(a);
+        assert_eq!(c.snapshots(ids[0]).len(), 1);
+        c.remove(&[ids[1]]);
+        assert!(c.snapshots(ids[1]).is_empty());
     }
 
     #[test]

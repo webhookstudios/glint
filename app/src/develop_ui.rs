@@ -585,6 +585,7 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
         Pane::History => {
             pane_title(ui, "History");
             history(ui, dev);
+            snapshots(ui, dev, &s.catalog);
         }
         Pane::Presets => {
             let mut save: Option<String> = None;
@@ -807,6 +808,56 @@ fn history(ui: &mut Ui, dev: &mut Dev) {
     });
     if let Some(i) = go {
         dev.jump(i);
+    }
+}
+
+/// Named copies of the whole edit, to try a look and come back to another one.
+fn snapshots(ui: &mut Ui, dev: &mut Dev, cat: &glint_core::catalog::Catalog) {
+    let p = kit::palette(ui.ctx());
+    ui.add_space(14.0);
+    ui.label(RichText::new("Snapshots").family(kit::display_family()).size(16.0).color(p.fg));
+    ui.label(RichText::new("Save the picture as it is now, then switch between looks.").small().color(p.muted));
+    ui.add_space(4.0);
+    if dev.snaps.is_none() {
+        dev.snaps = Some(cat.snapshots(dev.id));
+    }
+    let mut save = false;
+    ui.horizontal(|ui| {
+        let r = ui.add(egui::TextEdit::singleline(&mut dev.snap_name).hint_text("Name (optional)").desired_width(ui.available_width() - 70.0));
+        save = ui.button("Save").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+    });
+    if save {
+        let name = if dev.snap_name.trim().is_empty() { format!("Look {}", dev.snaps.as_ref().map_or(1, |v| v.len() + 1)) } else { dev.snap_name.clone() };
+        cat.add_snapshot(dev.id, &name, &dev.edit);
+        dev.snap_name.clear();
+        dev.snaps = None;
+        return;
+    }
+    let list = dev.snaps.clone().unwrap_or_default();
+    if list.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    let (mut apply, mut delete): (Option<Edit>, Option<i64>) = (None, None);
+    for (id, name, _, edit) in &list {
+        let current = *edit == dev.edit;
+        ui.horizontal(|ui| {
+            let w = ui.available_width() - 30.0;
+            let text = RichText::new(name).size(12.5).color(if current { p.accent } else { p.fg });
+            if ui.add_sized([w, 22.0], egui::Button::selectable(current, text)).on_hover_text(if current { "This is the current look" } else { "Go to this look (you can undo it)" }).clicked() {
+                apply = Some(edit.clone());
+            }
+            if kit::icon_button(ui, icons::TRASH, "Delete this snapshot").clicked() {
+                delete = Some(*id);
+            }
+        });
+    }
+    if let Some(e) = apply {
+        dev.edit = e;
+    }
+    if let Some(id) = delete {
+        cat.delete_snapshot(id);
+        dev.snaps = None;
     }
 }
 

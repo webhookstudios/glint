@@ -1,4 +1,11 @@
-# Glint 0.12.1
+# Glint 0.13.0
+
+- **Snapshots.** In Develop, open History and save the picture's whole look under a name
+  (crop and masks included). Click a snapshot to go back to it; that is a normal step you can
+  undo. Delete ones you no longer need. Each photo has its own list, and it is kept in your
+  catalog, so snapshots are still there next time.
+
+## Glint 0.12.1
 
 - **The Assistant can edit parts of a picture.** Ask for things like "a deeper blue sky", "brighten
   the subject" or "lift just the shadows" and it proposes a Sky, Subject, Brightness or Color
