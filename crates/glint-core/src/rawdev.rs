@@ -435,6 +435,79 @@ fn average_planes(m: &Mosaic) -> Planes {
 }
 
 /// Linear sRGB to the 8-bit picture.
+/// How the scene is brought to a normal-looking picture. A RAW file is linear and holds far more
+/// range than a screen shows, so it is given an overall gain from its own brightness, then a
+/// shoulder that rolls the highlights off smoothly (nothing is cut off, and colors fade toward
+/// white instead of turning yellow), then a little contrast.
+#[derive(Clone, Copy, Debug)]
+pub struct Tone {
+    /// The brightness (linear) the middle of the picture is brought to.
+    pub key: f32,
+    /// The scene level that reaches pure white.
+    pub white: f32,
+    /// 0 to 1: how much of an S-curve to add after encoding.
+    pub contrast: f32,
+    /// How far past `white` the brightest part of a picture may sit before the gain is held back.
+    pub headroom: f32,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Tone { key: 0.38, white: 3.0, contrast: 0.6, headroom: 1.1 }
+    }
+}
+
+impl Tone {
+    /// Overrides for trying values (GLINT_RAW_TONE="key,white,contrast,headroom"), used by the benchmark.
+    fn from_env() -> Tone {
+        let mut t = Tone::default();
+        if let Ok(v) = std::env::var("GLINT_RAW_TONE") {
+            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            if n.len() == 4 {
+                t = Tone { key: n[0], white: n[1], contrast: n[2], headroom: n[3] };
+            }
+        }
+        t
+    }
+
+    /// Scene brightness (already scaled) to display brightness, both linear, 0 to 1.
+    fn shoulder(&self, x: f32) -> f32 {
+        let w2 = self.white * self.white;
+        (x * (1.0 + x / w2) / (1.0 + x)).clamp(0.0, 1.0)
+    }
+}
+
+fn luma_lin(r: f32, g: f32, b: f32) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// The gain that brings this picture's middle to the tone's key, without letting the brightest
+/// parts run far past white.
+fn scene_gain(p: &Planes, t: &Transform, tone: &Tone) -> f32 {
+    let n = p.w * p.h;
+    let step = (n / 40_000).max(1);
+    let mut ys: Vec<f32> = (0..n)
+        .step_by(step)
+        .map(|k| {
+            let i = k * 3;
+            let (r, g, b) = (p.rgb[i], p.rgb[i + 1], p.rgb[i + 2]);
+            let c = |row: usize| (t.m[row][0] * r + t.m[row][1] * g + t.m[row][2] * b).max(0.0);
+            luma_lin(c(0), c(1), c(2))
+        })
+        .collect();
+    if ys.is_empty() {
+        return 1.0;
+    }
+    ys.sort_by(|a, b| a.total_cmp(b));
+    let at = |q: f32| ys[((ys.len() - 1) as f32 * q) as usize];
+    let median = at(0.5).max(0.004);
+    let top = at(0.995).max(0.05);
+    let by_middle = tone.key / median;
+    // Room above white that the shoulder can still hold.
+    let by_top = tone.white * tone.headroom / top;
+    by_middle.min(by_top.max(0.8)).clamp(0.8, 10.0)
+}
+
 fn to_srgb(p: &Planes, t: &Transform) -> RgbaImage {
     static LUT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     let lut = LUT.get_or_init(|| {
@@ -446,14 +519,53 @@ fn to_srgb(p: &Planes, t: &Transform) -> RgbaImage {
             })
             .collect()
     });
+    let tone = Tone::from_env();
+    let gain = scene_gain(p, t, &tone);
+    // The S-curve is applied to the encoded value; this table does that and the encoding at once.
+    let curve: Vec<u8> = (0..4096)
+        .map(|i| {
+            let l = i as f32 / 4095.0;
+            let e = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+            let s = e * e * (3.0 - 2.0 * e);
+            let v = e + (s - e) * tone.contrast;
+            (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+        })
+        .collect();
+    let _ = lut;
     let mut out = vec![255u8; p.w * p.h * 4];
     out.par_chunks_mut(p.w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..p.w {
             let i = (y * p.w + x) * 3;
             let (r, g, b) = (p.rgb[i], p.rgb[i + 1], p.rgb[i + 2]);
-            for c in 0..3 {
-                let v = t.m[c][0] * r + t.m[c][1] * g + t.m[c][2] * b;
-                row[x * 4 + c] = lut[(v.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
+            let mut c = [0f32; 3];
+            for k in 0..3 {
+                c[k] = (t.m[k][0] * r + t.m[k][1] * g + t.m[k][2] * b).max(0.0) * gain;
+            }
+            let yl = luma_lin(c[0], c[1], c[2]);
+            // Brighten and roll off by brightness, keeping the color's proportions.
+            let shown = tone.shoulder(yl);
+            let k = if yl > 1e-5 { shown / yl } else { 1.0 };
+            for v in &mut c {
+                *v *= k;
+            }
+            // Anything still over white fades toward grey of the same brightness, not clips.
+            let mx = c[0].max(c[1]).max(c[2]);
+            if mx > 1.0 {
+                // Fade toward grey, but keep some of the color, then dim to fit: a warm sky near
+                // the sun stays warm instead of going flat white.
+                let f = ((1.0 - shown) / (mx - shown).max(1e-6)).clamp(0.35, 1.0);
+                for v in &mut c {
+                    *v = shown + (*v - shown) * f;
+                }
+                let m2 = c[0].max(c[1]).max(c[2]);
+                if m2 > 1.0 {
+                    for v in &mut c {
+                        *v /= m2;
+                    }
+                }
+            }
+            for k in 0..3 {
+                row[x * 4 + k] = curve[(c[k].clamp(0.0, 1.0) * 4095.0 + 0.5) as usize];
             }
         }
     });
@@ -525,7 +637,23 @@ mod tests {
         let t = Transform { wb: [1.0; 3], m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], fallback: true };
         let planes = Planes { w: 2, h: 1, rgb: vec![0.2, 0.4, 0.6, 1.0, 1.0, 1.0] };
         let img = to_srgb(&planes, &t);
-        assert_eq!(img.get_pixel(1, 0).0, [255, 255, 255, 255]);
+        // The brightest value stays neutral (no color cast from the tone mapping) and bright.
+        let w = img.get_pixel(1, 0).0;
+        assert!(w[0] == w[1] && w[1] == w[2] && w[0] > 180, "{w:?}");
         assert!(img.get_pixel(0, 0)[2] > img.get_pixel(0, 0)[0]);
+    }
+
+    #[test]
+    fn tone_mapping_keeps_highlight_detail_and_hue() {
+        let t = Transform { wb: [1.0; 3], m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], fallback: true };
+        // A dim scene (most pixels dark) with a few very bright warm pixels, brighter than the
+        // middle by a lot: they must stay distinguishable from each other and keep their warmth.
+        let mut rgb = vec![0.05f32; 3 * 20];
+        rgb.extend_from_slice(&[0.9, 0.7, 0.4, 1.0, 0.8, 0.5, 1.0, 0.95, 0.7]);
+        let planes = Planes { w: 23, h: 1, rgb };
+        let img = to_srgb(&planes, &t);
+        let (a, b) = (img.get_pixel(21, 0).0, img.get_pixel(22, 0).0);
+        assert!(a != b, "highlights collapsed to one value: {a:?} {b:?}");
+        assert!(a[0] > a[2] && b[0] > b[2], "warm highlights turned grey: {a:?} {b:?}");
     }
 }

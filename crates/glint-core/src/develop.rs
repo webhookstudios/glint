@@ -584,20 +584,37 @@ fn pixel(plan: &Plan, lin: &[f32; 256], enc: &[f32; ENC_N + 1], px: [u8; 3], vig
 pub fn auto_white_balance(img: &RgbaImage) -> (f32, f32) {
     let lin = to_linear_lut();
     let step = (img.width() as usize * img.height() as usize / 40_000).max(1);
-    let (mut r, mut g, mut b, mut n) = (0f64, 0f64, 0f64, 0f64);
+    // First pass: pixels that are close to grey, not too dark and not blown out. Sky, foliage and
+    // painted walls are colorful on their own and must not be taken for a color cast.
+    let mut cand: Vec<[f32; 3]> = Vec::new();
+    let mut total = 0usize;
     for p in img.as_raw().chunks_exact(4).step_by(step) {
+        total += 1;
         let (hr, hg, hb) = (p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0);
         let l = 0.299 * hr + 0.587 * hg + 0.114 * hb;
         let (_, s, _) = rgb_to_hsv(hr, hg, hb);
-        if !(0.08..0.92).contains(&l) || s > 0.55 || p[3] < 255 {
+        if !(0.12..0.92).contains(&l) || s > 0.30 || p[3] < 255 || p[0].max(p[1]).max(p[2]) >= 250 {
             continue;
         }
-        r += lin[p[0] as usize] as f64;
-        g += lin[p[1] as usize] as f64;
-        b += lin[p[2] as usize] as f64;
-        n += 1.0;
+        cand.push([lin[p[0] as usize], lin[p[1] as usize], lin[p[2] as usize]]);
     }
-    if n < 50.0 || r <= 0.0 || g <= 0.0 || b <= 0.0 {
+    // Too little grey to judge: leave the picture as the camera saw it.
+    if total == 0 || (cand.len() as f32) < total as f32 * 0.03 || cand.len() < 50 {
+        return (0.0, 0.0);
+    }
+    // Second pass: keep what agrees with the typical tint of those pixels (the real cast), so a few
+    // colorful objects do not pull it.
+    let mean = |v: &[[f32; 3]]| {
+        let n = v.len() as f64;
+        let s = v.iter().fold([0f64; 3], |a, c| [a[0] + c[0] as f64, a[1] + c[1] as f64, a[2] + c[2] as f64]);
+        [s[0] / n, s[1] / n, s[2] / n]
+    };
+    let m = mean(&cand);
+    let (rg, bg) = (m[0] / m[1].max(1e-9), m[2] / m[1].max(1e-9));
+    let kept: Vec<[f32; 3]> = cand.iter().copied().filter(|c| (c[0] / c[1].max(1e-9) / rg as f32 - 1.0).abs() < 0.18 && (c[2] / c[1].max(1e-9) / bg as f32 - 1.0).abs() < 0.18).collect();
+    let m = if kept.len() >= 30 { mean(&kept) } else { m };
+    let (r, g, b) = (m[0], m[1], m[2]);
+    if r <= 0.0 || g <= 0.0 || b <= 0.0 {
         return (0.0, 0.0);
     }
     wb_from_linear(r, g, b)
@@ -634,6 +651,11 @@ pub fn white_balance_at(img: &RgbaImage, x: f32, y: f32) -> Option<(f32, f32)> {
         }
     }
     if n < 5.0 || r <= 1e-6 || g <= 1e-6 || b <= 1e-6 {
+        return None;
+    }
+    // A spot that is blown out or nearly black says nothing about the light.
+    let brightest = r.max(g).max(b) / n;
+    if brightest > 0.90 || brightest < 0.004 {
         return None;
     }
     let (t0, ti0) = wb_from_linear(r, g, b);
@@ -983,11 +1005,10 @@ pub fn raw_baseline(img: &RgbaImage) -> Edit {
     }
     lumas.sort_by(|a, b| a.total_cmp(b));
     let median = lumas[lumas.len() / 2].max(0.02);
-    // Aim for a median near 0.45 (display). Bright spots are pulled back with the highlights.
-    let p95 = lumas[(lumas.len() as f32 * 0.95) as usize].max(0.05);
-    let by_median = (0.45f32.powf(2.2) / median.powf(2.2)).log2();
-    let by_bright = (0.93f32.powf(2.2) / p95.powf(2.2)).log2();
-    Edit { exposure: by_median.max(by_bright).clamp(0.0, 1.8), contrast: 22.0, shadows: 14.0, highlights: -28.0, ..Default::default() }
+    // Raw pictures are already given a normal brightness when they are developed; this only
+    // helps a picture that is still far too dark or too bright, and adds a little color.
+    let by_median = if (0.28..0.7).contains(&median) { 0.0 } else { (0.45f32.powf(2.2) / median.powf(2.2)).log2() };
+        Edit { exposure: by_median.clamp(-1.0, 1.8), vibrance: 10.0, ..Default::default() }
 }
 
 /// 64-bin histograms of red, green, blue and brightness.
@@ -1127,7 +1148,7 @@ mod tests {
         let bright = RgbaImage::from_pixel(50, 50, Rgba([240, 240, 240, 255]));
         assert!(raw_baseline(&dark).exposure > 1.0);
         assert!(raw_baseline(&bright).exposure < 0.1);
-        assert!(mean(&render(&dark, &raw_baseline(&dark))) > mean(&dark) + 40.0);
+        assert!(mean(&render(&dark, &raw_baseline(&dark))) > mean(&dark) + 30.0);
     }
 
     #[test]
@@ -1316,5 +1337,22 @@ mod timing {
         assert!(bright[0] < -0.2, "bright picture gets darker: {bright:?}");
         let ok = auto_tone(&ramp(0.03, 0.95));
         assert!(ok[0].abs() < 0.7, "an even picture barely moves: {ok:?}");
+    }
+
+    #[test]
+    fn auto_white_balance_is_not_fooled_by_a_blue_sky() {
+        // Top half: strong blue sky. Bottom: grey ground with a slight warm cast.
+        let img = RgbaImage::from_fn(200, 200, |_, y| if y < 100 { Rgba([70, 130, 230, 255]) } else { Rgba([138, 128, 118, 255]) });
+        let (t, _) = auto_white_balance(&img);
+        assert!(t < -20.0 && t > -70.0, "should cool the warm grey and ignore the sky, got {t}");
+        // Nothing grey at all: no correction rather than a wild guess.
+        let sea = RgbaImage::from_pixel(100, 100, Rgba([40, 120, 220, 255]));
+        assert_eq!(auto_white_balance(&sea), (0.0, 0.0));
+    }
+
+    #[test]
+    fn eyedropper_refuses_blown_out_and_black_spots() {
+        assert!(white_balance_at(&RgbaImage::from_pixel(20, 20, Rgba([255, 250, 245, 255])), 0.5, 0.5).is_none());
+        assert!(white_balance_at(&RgbaImage::from_pixel(20, 20, Rgba([2, 2, 2, 255])), 0.5, 0.5).is_none());
     }
 }

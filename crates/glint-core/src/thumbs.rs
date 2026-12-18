@@ -22,7 +22,8 @@ pub fn thumb_file(cache: &Path, id: i64, stamp: u32) -> PathBuf {
 }
 
 fn stamp_of(p: &Photo) -> u32 {
-    p.edit.as_ref().map(|e| e.stamp()).unwrap_or(0)
+    // RAW pictures are developed differently since 0.11, so their old pictures are not reused.
+    p.edit.as_ref().map(|e| e.stamp()).unwrap_or(0) ^ if p.raw { 0x0b11_0001 } else { 0 }
 }
 
 /// Turns a picture the way its EXIF orientation says (1 = as stored).
@@ -52,6 +53,15 @@ static RAW_CACHE: OnceLock<PathBuf> = OnceLock::new();
 
 /// Where developed RAW pictures are kept (they take seconds to make, so they are cached).
 pub fn set_raw_cache(dir: PathBuf) {
+    // Pictures developed by older versions (no -v2 in the name) are not used any more.
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.ends_with(".jpg") && !n.ends_with("-v2.jpg") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     let _ = RAW_CACHE.set(dir);
 }
 
@@ -61,7 +71,7 @@ const RAW_EDGE: u32 = 2600;
 /// A RAW photo developed from its real data, brightened to a normal starting look and kept at
 /// RAW_EDGE. This is the picture editing works on.
 fn raw_proxy(p: &Photo) -> Option<DynamicImage> {
-    let file = RAW_CACHE.get().map(|d| d.join(format!("{}-{}.jpg", p.id, p.mtime)));
+    let file = RAW_CACHE.get().map(|d| d.join(format!("{}-{}-v2.jpg", p.id, p.mtime)));
     if let Some(f) = &file
         && let Ok(img) = image::open(f)
     {
