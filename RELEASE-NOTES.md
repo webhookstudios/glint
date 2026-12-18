@@ -1,4 +1,14 @@
-# Glint 0.8.0
+# Glint 0.9.0
+
+A calmer, more professional Develop screen. A tool rail runs down the left edge (Edit, Crop,
+Local edits, Presets, History, and the Assistant). The Edit pane has a serif title, a histogram
+and five small tabs (Light, Tone curve, Color, Detail, Effects) instead of one long scroll.
+Sliders are compact: a thin track filled from the middle, the value on the right, and a
+double-click to reset. Temperature and Tint show their colors. Each section has its own Reset
+link; Copy, Paste… and Reset all stay at the bottom. Presets and History have their own panes,
+and the top bar now has Export and Done.
+
+## Glint 0.8.0
 
 History list and paste chooser. Develop has a History section listing every step of the session
 in words (for example "Exposure +0.40"); click a step to go back or forward to it. Ctrl+Alt+V
