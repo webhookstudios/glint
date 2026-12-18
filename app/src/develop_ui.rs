@@ -7,7 +7,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, 
 use glint_core::develop::{self, Edit, HSL_BANDS};
 use sedge_kit::{self as kit, icons};
 
-use crate::dev::{Aspect, Compare, Dev, Handle, drag_crop, fit_aspect};
+use crate::dev::{Aspect, Compare, Dev, Handle, Pane, drag_crop, fit_aspect};
 use crate::state::{Action, Studio};
 use crate::widgets::{self, GOLD};
 
@@ -17,30 +17,16 @@ pub fn show_bar(ui: &mut Ui, s: &mut Studio) {
     let p = kit::palette(ui.ctx());
     let Some(dev) = s.dev.as_mut() else { return };
     let mut leave = false;
-    let mut copy = false;
-    let mut paste = false;
-    let mut save_preset: Option<String> = None;
-    let mut apply: Option<Edit> = None;
-    let mut said: Option<String> = None;
-    let has_clip = s.clip.is_some();
+    let mut export = false;
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         if kit::icon_button(ui, icons::ARROW_LEFT, "Back to the photo (Esc)").clicked() {
             leave = true;
         }
         ui.label(RichText::new(&dev.name).strong());
-        if dev.dirty() {
-            ui.label(RichText::new("editing…").small().color(p.muted));
+        if dev.dirty() || dev.edit != Edit::default() {
+            ui.label(RichText::new(if dev.dirty() { "Saving…" } else { "Edited" }).small().color(p.muted));
         }
-        ui.add_space(10.0);
-
-        let mut cmp = dev.compare;
-        ui.scope(|ui| {
-            ui.set_width(210.0);
-            kit::segmented(ui, "compare", &mut cmp, &[(Compare::Off, "After"), (Compare::Split, "Split"), (Compare::Before, "Before")]);
-        });
-        dev.compare = cmp;
-
         ui.add_space(8.0);
         if kit::icon_button_sized(ui, icons::ARROW_COUNTER_CLOCKWISE, "Undo (Ctrl+Z)", 18.0, !dev.undo.is_empty(), Some("nothing to undo yet")).clicked() {
             dev.undo();
@@ -48,85 +34,24 @@ pub fn show_bar(ui: &mut Ui, s: &mut Studio) {
         if kit::icon_button_sized(ui, icons::ARROW_CLOCKWISE, "Redo (Ctrl+Shift+Z)", 18.0, !dev.redo.is_empty(), Some("nothing to redo")).clicked() {
             dev.redo();
         }
-        let has_look = dev.edit != Edit::default();
-        if kit::icon_button_sized(ui, icons::ARROW_U_UP_LEFT, "Reset everything", 18.0, has_look, Some("no changes yet")).clicked() {
-            dev.edit = Edit::default();
-        }
-
+        ui.add_space(8.0);
+        let mut cmp = dev.compare;
+        ui.scope(|ui| {
+            ui.set_width(210.0);
+            kit::segmented(ui, "compare", &mut cmp, &[(Compare::Off, "After"), (Compare::Split, "Split"), (Compare::Before, "Before")]);
+        });
+        dev.compare = cmp;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let presets = kit::icon_button(ui, icons::MAGIC_WAND, "Presets");
-            egui::Popup::menu(&presets).show(|ui| {
-                ui.set_min_width(190.0);
-                ui.label(RichText::new("Built in").small().color(p.muted));
-                for pr in develop::builtin_presets() {
-                    if ui.button(pr.name).clicked() {
-                        apply = Some((pr.edit)());
-                        ui.close();
-                    }
-                }
-                if !s.user_presets.is_empty() {
-                    ui.separator();
-                    ui.label(RichText::new("Yours").small().color(p.muted));
-                    for (name, e) in &s.user_presets {
-                        if ui.button(name).clicked() {
-                            apply = Some(e.clone());
-                            ui.close();
-                        }
-                    }
-                }
-                ui.separator();
-                ui.label(RichText::new("Save these settings as a preset").small().color(p.muted));
-                let r = ui.add(egui::TextEdit::singleline(&mut dev.preset_name).hint_text("Preset name").desired_width(170.0));
-                let go = ui.input(|i| i.key_pressed(egui::Key::Enter)) && r.lost_focus();
-                if (ui.add_enabled(!dev.preset_name.trim().is_empty(), egui::Button::new("Save")).clicked() || go) && !dev.preset_name.trim().is_empty() {
-                    save_preset = Some(dev.preset_name.trim().to_string());
-                    dev.preset_name.clear();
-                    ui.close();
-                }
-            });
-            if kit::icon_button_sized(ui, icons::CLIPBOARD_TEXT, "Paste settings (Ctrl+Shift+V)", 18.0, has_clip, Some("copy settings from a photo first")).clicked() {
-                paste = true;
+            if kit::suggested_button(ui, "Done").clicked() {
+                leave = true;
             }
-            if kit::icon_button(ui, icons::COPY, "Copy settings (Ctrl+Shift+C)").clicked() {
-                copy = true;
-            }
-            ui.add_space(6.0);
-            let on = dev.crop_mode;
-            let r = tool_toggle(ui, on, icons::CROP, "Crop and straighten (C)");
-            if r.clicked() {
-                dev.crop_mode = !on;
-                if dev.crop_mode {
-                    dev.local_mode = false;
-                }
-            }
-            let lon = dev.local_mode;
-            if tool_toggle(ui, lon, icons::PAINT_BRUSH, "Local edits: masks and spot removal (M)").clicked() {
-                dev.local_mode = !lon;
-                if dev.local_mode {
-                    dev.crop_mode = false;
-                }
+            if ui.button("Export").clicked() {
+                export = true;
             }
         });
     });
-    if let Some(e) = apply {
-        dev.edit = e.with_geometry_of(&dev.edit);
-    }
-    if paste && let Some(c) = &s.clip {
-        dev.edit = c.with_geometry_of(&dev.edit);
-    }
-    if copy {
-        s.clip = Some(dev.edit.clone());
-        said = Some("Settings copied".to_string());
-    }
-    if let Some(name) = save_preset {
-        let look = Edit { crop: None, angle: 0.0, rot90: 0, flip_h: false, flip_v: false, ..dev.edit.clone() };
-        s.user_presets.retain(|(n, _)| *n != name);
-        s.user_presets.push((name.clone(), look));
-        s.save_presets();
-        said = Some(format!("Preset “{name}” saved"));
-    }
-    if let Some(t) = said {
-        s.say(t);
+    if export {
+        s.actions.push(Action::OpenExport);
     }
     if leave {
         s.actions.push(Action::LeaveDevelop);
@@ -302,122 +227,334 @@ fn crop_overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
 // ---- right panel -------------------------------------------------------------------------------
 
 pub(crate) fn slider(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize) {
-    let p = kit::palette(ui.ctx());
-    let was = *v != 0.0;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(13.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let text = if *v == 0.0 { format!("{:.*}", decimals, 0.0) } else { format!("{:+.*}", decimals, *v) };
-            ui.label(RichText::new(text).size(12.5).color(if was { p.accent } else { p.muted }));
-        });
-    });
-    ui.spacing_mut().slider_width = ui.available_width() - 4.0;
-    let r = ui.add(egui::Slider::new(v, range).show_value(false).step_by(step));
-    if r.double_clicked() {
-        *v = 0.0;
-    }
-    r.on_hover_text("Double-click to reset");
-    ui.add_space(2.0);
+    slider_with(ui, label, v, range, step, decimals, None);
 }
 
-fn section(ui: &mut Ui, title: &str, open: bool, body: impl FnOnce(&mut Ui)) {
+/// A slider whose track shows the colors the setting moves between (temperature, tint).
+fn slider_grad(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize, ends: [Color32; 3]) {
+    slider_with(ui, label, v, range, step, decimals, Some(ends));
+}
+
+/// One compact row: the name, a thin track (filled from the middle for settings that go both
+/// ways) and the value. Drag anywhere on the row; double-click puts it back to zero.
+fn slider_with(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize, grad: Option<[Color32; 3]>) {
     let p = kit::palette(ui.ctx());
-    egui::CollapsingHeader::new(RichText::new(title).strong().size(13.5).color(p.fg)).default_open(open).show(ui, |ui| {
-        ui.add_space(2.0);
-        body(ui);
-        ui.add_space(4.0);
+    let (lo, hi) = (*range.start(), *range.end());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
+    let (label_w, value_w) = (84.0, 40.0);
+    let track = Rect::from_min_max(Pos2::new(rect.left() + label_w, rect.center().y - 1.5), Pos2::new(rect.right() - value_w - 6.0, rect.center().y + 1.5));
+    let hit = track.expand2(Vec2::new(6.0, 0.0));
+    if let Some(pos) = resp.interact_pointer_pos()
+        && (resp.dragged() || resp.drag_started() || resp.clicked())
+    {
+        let t = ((pos.x - hit.left() - 6.0) / track.width()).clamp(0.0, 1.0);
+        let raw = lo + t * (hi - lo);
+        let snapped = if step > 0.0 { ((raw as f64 / step).round() * step) as f32 } else { raw };
+        *v = snapped.clamp(lo, hi);
+    }
+    if resp.double_clicked() {
+        *v = 0.0f32.clamp(lo, hi);
+    }
+    let changed = *v != 0.0;
+    let at = |x: f32| track.left() + (x - lo) / (hi - lo) * track.width();
+    let paint = ui.painter();
+    paint.text(Pos2::new(rect.left(), rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.5), if changed { p.fg } else { p.muted });
+    match grad {
+        Some(c) => {
+            let n = 28;
+            for i in 0..n {
+                let (a, b) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+                let m = (a + b) / 2.0;
+                let col = if m < 0.5 { kit::mix(c[0], c[1], m * 2.0) } else { kit::mix(c[1], c[2], (m - 0.5) * 2.0) };
+                paint.rect_filled(Rect::from_min_max(Pos2::new(track.left() + a * track.width(), track.top()), Pos2::new(track.left() + b * track.width() + 0.5, track.bottom())), 0.0, col);
+            }
+        }
+        None => {
+            paint.rect_filled(track, CornerRadius::same(2), kit::mix(p.line, p.fg, 0.12));
+            let from = if lo < 0.0 { at(0.0) } else { track.left() };
+            let (x0, x1) = (from.min(at(*v)), from.max(at(*v)));
+            if x1 - x0 > 0.5 {
+                paint.rect_filled(Rect::from_min_max(Pos2::new(x0, track.top()), Pos2::new(x1, track.bottom())), CornerRadius::same(2), p.accent);
+            }
+        }
+    }
+    let hot = resp.hovered() || resp.dragged();
+    paint.circle_filled(Pos2::new(at(*v), track.center().y), if hot { 6.5 } else { 5.5 }, p.header_bg);
+    paint.circle_stroke(Pos2::new(at(*v), track.center().y), if hot { 6.5 } else { 5.5 }, Stroke::new(1.6, if changed { p.accent } else { p.muted }));
+    let text = if !changed { format!("{:.*}", decimals, 0.0) } else { format!("{:+.*}", decimals, *v) };
+    paint.text(Pos2::new(rect.right(), rect.center().y), Align2::RIGHT_CENTER, text, FontId::proportional(12.0), if changed { p.accent } else { p.muted });
+    resp.on_hover_text("Drag to change. Double-click to reset.");
+}
+
+/// A bold section title with a Reset link when something in it was changed. True when Reset was
+/// clicked.
+fn head(ui: &mut Ui, title: &str, dirty: bool) -> bool {
+    let p = kit::palette(ui.ctx());
+    let mut reset = false;
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).strong().size(13.5).color(p.fg));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if dirty && ui.add(egui::Label::new(RichText::new("Reset").size(12.0).color(p.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                reset = true;
+            }
+        });
     });
+    ui.add_space(2.0);
+    reset
+}
+
+/// The rail of tools down the left edge of Develop.
+pub fn show_rail(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    let ai_on = s.settings.assistant_open;
+    let Some(dev) = s.dev.as_mut() else { return };
+    let current = if dev.crop_mode {
+        1
+    } else if dev.local_mode {
+        2
+    } else {
+        match dev.pane {
+            Pane::Edit => 0,
+            Pane::Presets => 3,
+            Pane::History => 4,
+        }
+    };
+    let mut pick: Option<usize> = None;
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.add_space(2.0);
+        for (i, (icon, tip)) in [(icons::SLIDERS_HORIZONTAL, "Edit: light, color and detail"), (icons::CROP, "Crop and straighten (C)"), (icons::PAINT_BRUSH, "Local edits: masks and spot removal (M)"), (icons::MAGIC_WAND, "Presets"), (icons::CLOCK_COUNTER_CLOCKWISE, "History")].into_iter().enumerate() {
+            if tool_toggle(ui, current == i, icon, tip).clicked() {
+                pick = Some(i);
+            }
+        }
+    });
+    if let Some(i) = pick {
+        dev.crop_mode = i == 1;
+        dev.local_mode = i == 2;
+        match i {
+            0 => dev.pane = Pane::Edit,
+            3 => dev.pane = Pane::Presets,
+            4 => dev.pane = Pane::History,
+            _ => {}
+        }
+    }
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+        ui.add_space(2.0);
+        if tool_toggle(ui, ai_on, icons::SPARKLE, "Assistant (Ctrl+J)").clicked() {
+            s.settings.assistant_open = !ai_on;
+        }
+        let _ = p;
+    });
+}
+
+/// A serif title for a pane, like the Quill and Dais panes have.
+fn pane_title(ui: &mut Ui, text: &str) {
+    ui.label(kit::display(text, 19.0));
+    ui.add_space(4.0);
 }
 
 pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
     let Some(dev) = s.dev.as_mut() else { return };
+    let dev: &mut Dev = dev;
+    if dev.crop_mode {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            crop_panel(ui, dev);
+        });
+        return;
+    }
+    if dev.local_mode {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            crate::local_ui::panel(ui, dev);
+        });
+        return;
+    }
+    match dev.pane {
+        Pane::Edit => edit_pane(ui, dev, &s.clip, &mut s.actions),
+        Pane::History => {
+            pane_title(ui, "History");
+            history(ui, dev);
+        }
+        Pane::Presets => {
+            let mut save: Option<String> = None;
+            presets_pane(ui, dev, &s.user_presets, &mut save);
+            if let Some(name) = save {
+                let look = Edit { crop: None, angle: 0.0, rot90: 0, flip_h: false, flip_v: false, ..dev.edit.clone() };
+                s.user_presets.retain(|(n, _)| *n != name);
+                s.user_presets.push((name.clone(), look));
+                s.save_presets();
+                s.say(format!("Preset “{name}” saved"));
+            }
+        }
+    }
+}
+
+fn presets_pane(ui: &mut Ui, dev: &mut Dev, yours: &[(String, Edit)], save: &mut Option<String>) {
+    let p = kit::palette(ui.ctx());
+    pane_title(ui, "Presets");
+    let mut apply: Option<Edit> = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if dev.crop_mode {
-            crop_panel(ui, dev);
-            return;
-        }
-        if dev.local_mode {
-            crate::local_ui::panel(ui, dev);
-            return;
-        }
-        histogram(ui, dev);
-        ui.add_space(6.0);
-        let e = &mut dev.edit;
-        section(ui, "Basic", true, |ui| {
-            ui.horizontal(|ui| {
-                let auto = ui.add_enabled(dev.sample.is_some(), egui::Button::new("Auto white balance")).on_hover_text("Makes the average color neutral");
-                if auto.clicked()
-                    && let Some(img) = &dev.sample
-                {
-                    let (t, ti) = develop::auto_white_balance(img);
-                    e.temp = t;
-                    e.tint = ti;
-                }
-                if (e.temp != 0.0 || e.tint != 0.0) && ui.small_button("Reset").clicked() {
-                    e.temp = 0.0;
-                    e.tint = 0.0;
-                }
-            });
-            ui.add_space(4.0);
-            slider(ui, "Temperature", &mut e.temp, -100.0..=100.0, 1.0, 0);
-            slider(ui, "Tint", &mut e.tint, -100.0..=100.0, 1.0, 0);
-            ui.add_space(4.0);
-            slider(ui, "Exposure", &mut e.exposure, -4.0..=4.0, 0.01, 2);
-            slider(ui, "Contrast", &mut e.contrast, -100.0..=100.0, 1.0, 0);
-            slider(ui, "Highlights", &mut e.highlights, -100.0..=100.0, 1.0, 0);
-            slider(ui, "Shadows", &mut e.shadows, -100.0..=100.0, 1.0, 0);
-            slider(ui, "Whites", &mut e.whites, -100.0..=100.0, 1.0, 0);
-            slider(ui, "Blacks", &mut e.blacks, -100.0..=100.0, 1.0, 0);
-        });
-        section(ui, "Color", true, |ui| {
-            ui.checkbox(&mut e.bw, "Black and white");
-            ui.add_space(4.0);
-            ui.add_enabled_ui(!e.bw, |ui| {
-                slider(ui, "Vibrance", &mut e.vibrance, -100.0..=100.0, 1.0, 0);
-                slider(ui, "Saturation", &mut e.saturation, -100.0..=100.0, 1.0, 0);
-            });
-        });
-        section(ui, "Color grading", false, |ui| grading(ui, e));
-        section(ui, if e.bw { "Black and white mix" } else { "Color mixer" }, false, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let cols = [(0xE0, 0x52, 0x4A), (0xE8, 0x8A, 0x3A), (0xE6, 0xCC, 0x3C), (0x5C, 0xB8, 0x5C), (0x3C, 0xBE, 0xC0), (0x4A, 0x82, 0xE0), (0x8A, 0x62, 0xD8), (0xD8, 0x56, 0xB0)];
-                for (i, (r, g, b)) in cols.iter().enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                    ui.painter().circle_filled(rect.center(), 8.0, Color32::from_rgb(*r, *g, *b));
-                    if dev.band == i {
-                        ui.painter().circle_stroke(rect.center(), 10.5, Stroke::new(2.0, kit::palette(ui.ctx()).fg));
-                    } else if e.hsl[i].iter().any(|v| *v != 0.0) {
-                        ui.painter().circle_filled(rect.center(), 2.5, Color32::WHITE);
-                    }
-                    if resp.on_hover_text(HSL_BANDS[i]).clicked() {
-                        dev.band = i;
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            let b = &mut e.hsl[dev.band];
-            ui.label(RichText::new(HSL_BANDS[dev.band]).small().color(kit::palette(ui.ctx()).muted));
-            if !e.bw {
-                slider(ui, "Hue", &mut b[0], -100.0..=100.0, 1.0, 0);
-                slider(ui, "Saturation", &mut b[1], -100.0..=100.0, 1.0, 0);
+        ui.label(RichText::new("Built in").strong().size(13.5));
+        ui.add_space(2.0);
+        for pr in develop::builtin_presets() {
+            if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(pr.name).fill(Color32::TRANSPARENT)).clicked() {
+                apply = Some((pr.edit)());
             }
-            slider(ui, "Luminance", &mut b[2], -100.0..=100.0, 1.0, 0);
+        }
+        if !yours.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Yours").strong().size(13.5));
+            ui.add_space(2.0);
+            for (name, e) in yours {
+                if ui.add_sized([ui.available_width(), 28.0], egui::Button::new(name).fill(Color32::TRANSPARENT)).clicked() {
+                    apply = Some(e.clone());
+                }
+            }
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new("Save these settings as a preset").strong().size(13.5));
+        ui.add_space(2.0);
+        let r = ui.add(egui::TextEdit::singleline(&mut dev.preset_name).hint_text("Preset name").desired_width(ui.available_width()));
+        let go = ui.input(|i| i.key_pressed(egui::Key::Enter)) && r.lost_focus();
+        ui.add_space(4.0);
+        if (ui.add_enabled(!dev.preset_name.trim().is_empty(), egui::Button::new("Save preset")).clicked() || go) && !dev.preset_name.trim().is_empty() {
+            *save = Some(dev.preset_name.trim().to_string());
+            dev.preset_name.clear();
+        }
+        ui.add_space(6.0);
+        ui.label(RichText::new("A preset keeps the look, not the crop.").small().color(p.muted));
+    });
+    if let Some(e) = apply {
+        dev.edit = e.with_geometry_of(&dev.edit);
+    }
+}
+
+fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<Action>) {
+    pane_title(ui, "Edit");
+    histogram(ui, dev);
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (i, (icon, tip)) in [(icons::SUN, "Light and white balance"), (icons::CHART_LINE, "Tone curve"), (icons::PALETTE, "Color"), (icons::TARGET, "Detail"), (icons::CIRCLE_HALF, "Effects")].into_iter().enumerate() {
+            if tool_toggle(ui, dev.tab == i, icon, tip).clicked() {
+                dev.tab = i;
+            }
+        }
+    });
+    egui::Panel::bottom("dev_footer").frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if ui.button("Copy").on_hover_text("Copy these settings (Ctrl+Shift+C)").clicked() {
+                actions.push(Action::CopyEdit);
+            }
+            if ui.add_enabled(clip.is_some(), egui::Button::new("Paste…")).on_hover_text("Choose what to paste (Ctrl+Alt+V)").clicked() {
+                actions.push(Action::OpenPaste);
+            }
+            if ui.add_enabled(dev.edit != Edit::default(), egui::Button::new("Reset all")).clicked() {
+                dev.edit = Edit::default();
+            }
         });
-        section(ui, "Tone curve", false, |ui| curve_editor(ui, e, &mut dev.curve_ch));
-        section(ui, "Detail", false, |ui| {
-            slider(ui, "Clarity", &mut e.clarity, -100.0..=100.0, 1.0, 0);
-            slider(ui, "Sharpening", &mut e.sharpen, 0.0..=100.0, 1.0, 0);
-            slider(ui, "Noise reduction", &mut e.noise, 0.0..=100.0, 1.0, 0);
-        });
-        section(ui, "Effects", false, |ui| {
-            slider(ui, "Vignette", &mut e.vignette, -100.0..=100.0, 1.0, 0);
-        });
-        section(ui, "History", false, |ui| history(ui, dev));
+        ui.add_space(2.0);
+    });
+    let tab = dev.tab;
+    let Dev { edit: e, sample, band, curve_ch, .. } = dev;
+    let d = Edit::default();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        match tab {
+            0 => {
+                if head(ui, "Light", e.exposure != 0.0 || e.contrast != 0.0 || e.highlights != 0.0 || e.shadows != 0.0 || e.whites != 0.0 || e.blacks != 0.0) {
+                    (e.exposure, e.contrast, e.highlights, e.shadows, e.whites, e.blacks) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+                }
+                slider(ui, "Exposure", &mut e.exposure, -4.0..=4.0, 0.01, 2);
+                slider(ui, "Contrast", &mut e.contrast, -100.0..=100.0, 1.0, 0);
+                slider(ui, "Highlights", &mut e.highlights, -100.0..=100.0, 1.0, 0);
+                slider(ui, "Shadows", &mut e.shadows, -100.0..=100.0, 1.0, 0);
+                slider(ui, "Whites", &mut e.whites, -100.0..=100.0, 1.0, 0);
+                slider(ui, "Blacks", &mut e.blacks, -100.0..=100.0, 1.0, 0);
+                if head(ui, "White balance", e.temp != 0.0 || e.tint != 0.0) {
+                    (e.temp, e.tint) = (0.0, 0.0);
+                }
+                if ui.add_enabled(sample.is_some(), egui::Button::new("Auto white balance")).on_hover_text("Makes the average color neutral").clicked()
+                    && let Some(img) = sample
+                {
+                    (e.temp, e.tint) = develop::auto_white_balance(img);
+                }
+                ui.add_space(4.0);
+                slider_grad(ui, "Temperature", &mut e.temp, -100.0..=100.0, 1.0, 0, [Color32::from_rgb(0x6C, 0x9B, 0xE0), Color32::from_gray(150), Color32::from_rgb(0xE7, 0xB5, 0x65)]);
+                slider_grad(ui, "Tint", &mut e.tint, -100.0..=100.0, 1.0, 0, [Color32::from_rgb(0x69, 0xB9, 0x7F), Color32::from_gray(150), Color32::from_rgb(0xD8, 0x7B, 0xBB)]);
+            }
+            1 => {
+                if head(ui, "Tone curve", e.curves.iter().any(|c| !c.is_empty())) {
+                    e.curves = Default::default();
+                }
+                curve_editor(ui, e, curve_ch);
+            }
+            2 => {
+                if head(ui, "Presence", e.vibrance != 0.0 || e.saturation != 0.0 || e.bw) {
+                    (e.vibrance, e.saturation, e.bw) = (0.0, 0.0, false);
+                }
+                ui.checkbox(&mut e.bw, "Black and white");
+                ui.add_space(2.0);
+                ui.add_enabled_ui(!e.bw, |ui| {
+                    slider(ui, "Vibrance", &mut e.vibrance, -100.0..=100.0, 1.0, 0);
+                    slider(ui, "Saturation", &mut e.saturation, -100.0..=100.0, 1.0, 0);
+                });
+                if head(ui, if e.bw { "Black and white mix" } else { "Color mixer" }, e.hsl != d.hsl) {
+                    e.hsl = d.hsl;
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let cols = [(0xE0, 0x52, 0x4A), (0xE8, 0x8A, 0x3A), (0xE6, 0xCC, 0x3C), (0x5C, 0xB8, 0x5C), (0x3C, 0xBE, 0xC0), (0x4A, 0x82, 0xE0), (0x8A, 0x62, 0xD8), (0xD8, 0x56, 0xB0)];
+                    for (i, (r, g, b)) in cols.iter().enumerate() {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                        ui.painter().circle_filled(rect.center(), 8.0, Color32::from_rgb(*r, *g, *b));
+                        if *band == i {
+                            ui.painter().circle_stroke(rect.center(), 10.5, Stroke::new(2.0, kit::palette(ui.ctx()).fg));
+                        } else if e.hsl[i].iter().any(|v| *v != 0.0) {
+                            ui.painter().circle_filled(rect.center(), 2.5, Color32::WHITE);
+                        }
+                        if resp.on_hover_text(HSL_BANDS[i]).clicked() {
+                            *band = i;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                let b = &mut e.hsl[*band];
+                if !e.bw {
+                    slider(ui, "Hue", &mut b[0], -100.0..=100.0, 1.0, 0);
+                    slider(ui, "Saturation", &mut b[1], -100.0..=100.0, 1.0, 0);
+                }
+                slider(ui, "Luminance", &mut b[2], -100.0..=100.0, 1.0, 0);
+                if head(ui, "Color grading", e.grade != d.grade || e.grade_balance != 0.0) {
+                    e.grade = d.grade;
+                    e.grade_balance = 0.0;
+                }
+                grading(ui, e);
+            }
+            3 => {
+                if head(ui, "Detail", e.clarity != 0.0 || e.sharpen != 0.0 || e.noise != 0.0) {
+                    (e.clarity, e.sharpen, e.noise) = (0.0, 0.0, 0.0);
+                }
+                slider(ui, "Clarity", &mut e.clarity, -100.0..=100.0, 1.0, 0);
+                slider(ui, "Sharpening", &mut e.sharpen, 0.0..=100.0, 1.0, 0);
+                slider(ui, "Noise reduction", &mut e.noise, 0.0..=100.0, 1.0, 0);
+            }
+            _ => {
+                if head(ui, "Effects", e.vignette != 0.0) {
+                    e.vignette = 0.0;
+                }
+                slider(ui, "Vignette", &mut e.vignette, -100.0..=100.0, 1.0, 0);
+            }
+        }
         ui.add_space(8.0);
         let p = kit::palette(ui.ctx());
-        ui.label(RichText::new("Your original file is never changed. Edits are saved with the photo in Glint.").small().color(p.muted));
+        ui.label(RichText::new("Your original file is never changed.").small().color(p.muted));
     });
 }
 
@@ -494,13 +631,20 @@ fn grading(ui: &mut Ui, e: &mut Edit) {
                 paint.circle_filled(dot, 4.5, Color32::WHITE);
                 paint.circle_stroke(dot, 4.5, Stroke::new(1.5, Color32::BLACK));
                 resp.on_hover_text("Drag to tint. Double-click to clear.");
-                ui.spacing_mut().slider_width = side - 4.0;
-                let was = e.grade[i][2] != 0.0;
-                let r2 = ui.add(egui::Slider::new(&mut e.grade[i][2], -100.0..=100.0).show_value(false));
+                let (track_rect, r2) = ui.allocate_exact_size(Vec2::new(side, 16.0), Sense::click_and_drag());
+                let pal = kit::palette(ui.ctx());
+                let tr = Rect::from_min_max(Pos2::new(track_rect.left() + 6.0, track_rect.center().y - 1.5), Pos2::new(track_rect.right() - 6.0, track_rect.center().y + 1.5));
+                if let Some(pos) = r2.interact_pointer_pos() && (r2.dragged() || r2.clicked()) {
+                    e.grade[i][2] = ((pos.x - tr.left()) / tr.width()).clamp(0.0, 1.0) * 200.0 - 100.0;
+                }
                 if r2.double_clicked() {
                     e.grade[i][2] = 0.0;
                 }
-                r2.on_hover_text(if was { "Brightness of this range (double-click to reset)" } else { "Brightness of this range" });
+                let kx = tr.left() + (e.grade[i][2] + 100.0) / 200.0 * tr.width();
+                ui.painter().rect_filled(tr, CornerRadius::same(2), kit::mix(pal.line, pal.fg, 0.12));
+                ui.painter().circle_filled(Pos2::new(kx, tr.center().y), 5.0, pal.header_bg);
+                ui.painter().circle_stroke(Pos2::new(kx, tr.center().y), 5.0, Stroke::new(1.6, if e.grade[i][2] != 0.0 { pal.accent } else { pal.muted }));
+                r2.on_hover_text("Brightness of this range (double-click to reset)");
             });
         }
     });
@@ -918,5 +1062,103 @@ mod tests {
         assert!(saved.geometry_only().locals.is_empty() && saved.geometry_only().spots.is_empty());
         s.apply_action(&ctx, Action::LeaveDevelop);
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod snapshots {
+    use super::*;
+    use glint_core::settings::Paths;
+    use std::sync::atomic::AtomicBool;
+
+    /// Draws the Develop screen the way the window lays it out, to a picture.
+    fn shot(ctx: &egui::Context, s: &mut Studio, r: &mut crate::snapshot::Raster, name: &str, dir: &std::path::Path) {
+        let mut last = None;
+        for _ in 0..3 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                let p = kit::palette(ui.ctx());
+                if let Some(d) = s.dev.as_mut() {
+                    d.pump(ui.ctx());
+                }
+                egui::Panel::top("header").exact_size(44.0).frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(12, 6)).stroke(Stroke::new(1.0, p.line))).show(ui, |ui| show_bar(ui, s));
+                egui::Panel::left("dev_rail").exact_size(46.0).frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(4, 6)).stroke(Stroke::new(1.0, p.line))).show(ui, |ui| show_rail(ui, s));
+                egui::Panel::left("develop").exact_size(272.0).frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(12, 10)).stroke(Stroke::new(1.0, p.line))).show(ui, |ui| show_panel(ui, s));
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(p.view_bg)).show(ui, |ui| show_canvas(ui, s));
+            });
+            r.take_textures(&mut out.textures_delta);
+            last = Some(out);
+        }
+        let img = r.draw(ctx, last.as_ref().unwrap(), (1280, 800));
+        img.save(dir.join(format!("{name}.png"))).unwrap();
+    }
+
+    #[test]
+    fn snapshot_develop_screens() {
+        let Some(dir) = std::env::var_os("GLINT_SNAPSHOT_DIR").map(std::path::PathBuf::from) else { return };
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = std::env::temp_dir().join(format!("glint-test-{}-snap", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        match std::env::var_os("GLINT_SNAPSHOT_PHOTO") {
+            Some(p) => {
+                std::fs::copy(&p, root.join("photos/a.jpg")).unwrap();
+            }
+            None => image::RgbImage::from_fn(900, 600, |x, y| image::Rgb([(x / 4) as u8, (y / 3) as u8, 120])).save(root.join("photos/a.png")).unwrap(),
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        sedge_kit::install_fonts(&ctx);
+        let scheme = std::env::var("GLINT_SNAPSHOT_SCHEME").unwrap_or_else(|_| "light".into());
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", &scheme, "", scheme == "dark"));
+        let id = s.photos[0].id;
+        s.viewer = Some(id);
+        s.apply_action(&ctx, Action::Develop(id));
+        let mut r = crate::snapshot::Raster::default();
+        for _ in 0..300 {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                if let Some(d) = s.dev.as_mut() {
+                    d.pump(ui.ctx());
+                }
+                let _ = ui;
+            });
+            r.take_textures(&mut out.textures_delta);
+            if s.dev.as_ref().unwrap().after.is_some() && s.dev.as_ref().unwrap().sample.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        {
+            let d = s.dev.as_mut().unwrap();
+            d.edit.exposure = 0.4;
+            d.edit.highlights = -30.0;
+            d.edit.shadows = 28.0;
+            d.edit.temp = -8.0;
+            d.edit.clarity = 20.0;
+            d.edit.grade[0] = [210.0, 40.0, 0.0];
+            d.edit.curves[0] = vec![[0.25, 0.2], [0.75, 0.82]];
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        shot(&ctx, &mut s, &mut r, "01-edit-light", &dir);
+        for (i, name) in ["02-curve", "03-color", "04-detail", "05-effects"].iter().enumerate() {
+            s.dev.as_mut().unwrap().tab = i + 1;
+            shot(&ctx, &mut s, &mut r, name, &dir);
+        }
+        s.dev.as_mut().unwrap().tab = 0;
+        s.dev.as_mut().unwrap().pane = crate::dev::Pane::Presets;
+        shot(&ctx, &mut s, &mut r, "06-presets", &dir);
+        s.dev.as_mut().unwrap().pane = crate::dev::Pane::History;
+        shot(&ctx, &mut s, &mut r, "07-history", &dir);
+        let d = s.dev.as_mut().unwrap();
+        d.pane = crate::dev::Pane::Edit;
+        d.crop_mode = true;
+        shot(&ctx, &mut s, &mut r, "08-crop", &dir);
+        let d = s.dev.as_mut().unwrap();
+        d.crop_mode = false;
+        d.local_mode = true;
+        shot(&ctx, &mut s, &mut r, "09-masks", &dir);
     }
 }

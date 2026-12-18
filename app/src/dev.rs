@@ -54,6 +54,15 @@ fn to_color(img: &image::RgbaImage) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
 }
 
+/// Which tool pane shows beside the picture (Crop and Masks have their own switches).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Pane {
+    #[default]
+    Edit,
+    Presets,
+    History,
+}
+
 pub struct Dev {
     pub id: i64,
     pub name: String,
@@ -78,6 +87,9 @@ pub struct Dev {
     pub band: usize,
     /// Tone curve channel being edited: 0 all, 1 red, 2 green, 3 blue.
     pub curve_ch: usize,
+    pub pane: Pane,
+    /// Tab in the Edit pane: 0 light, 1 curve, 2 color, 3 detail, 4 effects.
+    pub tab: usize,
     /// Small untouched copy of the picture.
     pub sample: Option<image::RgbaImage>,
     pub last_change: Instant,
@@ -156,6 +168,8 @@ impl Dev {
             aspect: Aspect::Free,
             band: 0,
             curve_ch: 0,
+            pane: Pane::Edit,
+            tab: 0,
             sample: None,
             last_change: Instant::now(),
             raw: photo.raw,

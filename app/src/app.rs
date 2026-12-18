@@ -244,8 +244,12 @@ impl eframe::App for GlintApp {
                 .show(ui, |ui| library::show_sidebar(ui, &mut self.studio));
         }
         if developing {
-            egui::Panel::right("develop")
-                .exact_size(316.0)
+            egui::Panel::left("dev_rail")
+                .exact_size(46.0)
+                .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(4, 6)).stroke(Stroke::new(1.0, p.line)))
+                .show(ui, |ui| develop_ui::show_rail(ui, &mut self.studio));
+            egui::Panel::left("develop")
+                .exact_size(272.0)
                 .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(12, 10)).stroke(Stroke::new(1.0, p.line)))
                 .show(ui, |ui| develop_ui::show_panel(ui, &mut self.studio));
         } else if self.studio.settings.show_info {
