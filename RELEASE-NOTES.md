@@ -1,4 +1,12 @@
-# Glint 0.11.0
+# Glint 0.11.1
+
+- **Wider white balance.** Temperature and Tint now go to +-200, so strong color casts (indoor
+  bulbs, shade, sunsets) can be fully corrected, including from Auto white balance and the
+  eyedropper. Existing settings are unchanged.
+- **Kelvin guide.** A small "About 5,500 K" line under Temperature shows a rough color temperature
+  (higher is warmer). It is a guide, not a camera reading.
+
+## Glint 0.11.0
 
 Much better RAW pictures, and easier moving around in Develop.
 

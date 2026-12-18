@@ -700,8 +700,9 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
                     }
                 });
                 ui.add_space(4.0);
-                slider_grad(ui, "Temperature", &mut e.temp, -100.0..=100.0, 1.0, 0, [Color32::from_rgb(0x6C, 0x9B, 0xE0), Color32::from_gray(150), Color32::from_rgb(0xE7, 0xB5, 0x65)]);
-                slider_grad(ui, "Tint", &mut e.tint, -100.0..=100.0, 1.0, 0, [Color32::from_rgb(0x69, 0xB9, 0x7F), Color32::from_gray(150), Color32::from_rgb(0xD8, 0x7B, 0xBB)]);
+                slider_grad(ui, "Temperature", &mut e.temp, -develop::WB_MAX..=develop::WB_MAX, 1.0, 0, [Color32::from_rgb(0x6C, 0x9B, 0xE0), Color32::from_gray(150), Color32::from_rgb(0xE7, 0xB5, 0x65)]);
+                ui.label(RichText::new(format!("About {} K", develop::kelvin_for(e.temp))).size(11.0).color(kit::palette(ui.ctx()).muted)).on_hover_text("A rough guide: pictures carry no true temperature. Higher is warmer.");
+                slider_grad(ui, "Tint", &mut e.tint, -develop::WB_MAX..=develop::WB_MAX, 1.0, 0, [Color32::from_rgb(0x69, 0xB9, 0x7F), Color32::from_gray(150), Color32::from_rgb(0xD8, 0x7B, 0xBB)]);
             }
             1 => {
                 if head(ui, "Tone curve", e.curves.iter().any(|c| !c.is_empty())) {

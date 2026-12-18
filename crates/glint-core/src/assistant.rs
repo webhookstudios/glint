@@ -336,7 +336,7 @@ pub struct Proposal {
 
 const EDIT_FIELDS: [(&str, f32, f32); 23] = [
     ("exposure", -5.0, 5.0), ("contrast", -100.0, 100.0), ("highlights", -100.0, 100.0), ("shadows", -100.0, 100.0), ("whites", -100.0, 100.0), ("blacks", -100.0, 100.0),
-    ("temp", -100.0, 100.0), ("tint", -100.0, 100.0), ("vibrance", -100.0, 100.0), ("saturation", -100.0, 100.0), ("sharpen", 0.0, 100.0), ("noise", 0.0, 100.0),
+    ("temp", -200.0, 200.0), ("tint", -200.0, 200.0), ("vibrance", -100.0, 100.0), ("saturation", -100.0, 100.0), ("sharpen", 0.0, 100.0), ("noise", 0.0, 100.0),
     ("vignette", -100.0, 100.0), ("angle", -45.0, 45.0),
     ("clarity", -100.0, 100.0), ("curve_contrast", -100.0, 100.0), ("grade_balance", -100.0, 100.0),
     ("shadows_hue", 0.0, 360.0), ("shadows_tint", 0.0, 100.0), ("midtones_hue", 0.0, 360.0), ("midtones_tint", 0.0, 100.0),

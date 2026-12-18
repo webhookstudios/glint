@@ -578,7 +578,7 @@ fn pixel(plan: &Plan, lin: &[f32; 256], enc: &[f32; ENC_N + 1], px: [u8; 3], vig
     [(c[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8, (c[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8, (c[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
 }
 
-/// Temperature and tint (-100 to 100) that make the picture's average color neutral. Looks at
+/// Temperature and tint (-200 to 200) that make the picture's average color neutral. Looks at
 /// the mid-brightness, not very colorful pixels, so a big blue sky or a clipped window does not
 /// fool it.
 pub fn auto_white_balance(img: &RgbaImage) -> (f32, f32) {
@@ -622,12 +622,21 @@ pub fn auto_white_balance(img: &RgbaImage) -> (f32, f32) {
 
 /// The gains that bring red and blue to green, in stops, then the temp and tint that make them
 /// (see Plan::new: red moves 0.55 t + 0.43 tint, blue -0.55 t + 0.43 tint).
+/// How far the temperature and tint sliders go either way.
+pub const WB_MAX: f32 = 200.0;
+
+/// A rough color temperature in Kelvin for a temperature slider value, on the scale people know
+/// (higher is warmer). Pictures carry no real temperature, so this is a guide around daylight.
+pub fn kelvin_for(temp: f32) -> f32 {
+    (5500.0 * 2f32.powf(0.9 * temp / 100.0) / 50.0).round() * 50.0
+}
+
 fn wb_from_linear(r: f64, g: f64, b: f64) -> (f32, f32) {
     let gr = (g / r).log2() as f32;
     let gb = (g / b).log2() as f32;
     let t = (gr - gb) / 1.1;
     let ti = (gr + gb) / 0.86;
-    ((t * 100.0).clamp(-100.0, 100.0).round(), (ti * 100.0).clamp(-100.0, 100.0).round())
+    ((t * 100.0).clamp(-WB_MAX, WB_MAX).round(), (ti * 100.0).clamp(-WB_MAX, WB_MAX).round())
 }
 
 /// Temperature and tint that turn the spot at (x, y) (fractions of the picture) neutral grey, for
@@ -674,8 +683,8 @@ pub fn white_balance_at(img: &RgbaImage, x: f32, y: f32) -> Option<(f32, f32)> {
         if dt.abs() < 1.0 && dti.abs() < 1.0 {
             break;
         }
-        t = (t + dt).clamp(-100.0, 100.0);
-        ti = (ti + dti).clamp(-100.0, 100.0);
+        t = (t + dt).clamp(-WB_MAX, WB_MAX);
+        ti = (ti + dti).clamp(-WB_MAX, WB_MAX);
     }
     Some((t, ti))
 }
@@ -1322,7 +1331,14 @@ mod timing {
         assert!((p[0] as i32 - p[2] as i32).abs() < 8 && (p[1] as i32 - p[2] as i32).abs() < 8, "{p:?}");
         // A cast beyond the slider is corrected as far as it goes.
         let extreme = RgbaImage::from_pixel(40, 40, Rgba([200, 128, 60, 255]));
-        assert_eq!(white_balance_at(&extreme, 0.5, 0.5).unwrap().0, -100.0);
+        assert_eq!(white_balance_at(&extreme, 0.5, 0.5).unwrap().0, -WB_MAX);
+        // A strong but realistic cast (170/128/96), out of reach of the old +-100, is now fully fixed.
+        let strong = RgbaImage::from_pixel(40, 40, Rgba([170, 128, 96, 255]));
+        let (t, ti) = white_balance_at(&strong, 0.5, 0.5).unwrap();
+        assert!(t < -100.0, "{t}");
+        let p = color(&strong, &Edit { temp: t, tint: ti, ..Edit::default() }).get_pixel(5, 5).0;
+        assert!((p[0] as i32 - p[2] as i32).abs() < 8 && (p[1] as i32 - p[2] as i32).abs() < 8, "{p:?}");
+        assert!(kelvin_for(0.0) == 5500.0 && kelvin_for(50.0) > 5500.0 && kelvin_for(-50.0) < 5500.0);
     }
 
     #[test]
