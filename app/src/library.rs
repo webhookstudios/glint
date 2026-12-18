@@ -417,6 +417,10 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
         s.actions.push(Action::OpenPaste);
         ui.close();
     }
+    if n > 1 && ui.button(format!("{}  Sync settings…", icons::ARROWS_CLOCKWISE)).on_hover_text("Put this photo's settings on the other selected photos (Ctrl+Shift+S)").clicked() {
+        s.actions.push(Action::OpenSync);
+        ui.close();
+    }
     if photo.edit.is_some() && ui.button(format!("{}  Reset edits", icons::ARROW_U_UP_LEFT)).clicked() {
         s.actions.push(Action::ResetEdits);
         ui.close();

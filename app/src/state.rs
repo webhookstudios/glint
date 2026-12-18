@@ -47,6 +47,9 @@ pub enum Action {
     /// Open the window that picks which settings to paste.
     OpenPaste,
     PasteChosen,
+    /// Open the window that syncs one photo's settings onto the others selected.
+    OpenSync,
+    SyncChosen,
     ResetEdits,
     /// Open the Export window for the selected photos.
     OpenExport,
@@ -70,6 +73,8 @@ pub enum Dialog {
     Export { ids: Vec<i64>, sheet: bool },
     /// Choose which of the copied settings to paste.
     Paste,
+    /// Sync settings from one photo onto others.
+    Sync { from: i64, to: Vec<i64> },
 }
 
 pub struct Toast {
@@ -101,6 +106,18 @@ pub struct ExportJob {
     pub what: String,
 }
 
+enum SyncMsg {
+    Progress(usize),
+    Done(Vec<(i64, Edit)>),
+}
+
+/// Syncing with brightness matching, which has to open every photo and so runs apart.
+pub struct SyncJob {
+    rx: Receiver<SyncMsg>,
+    pub done: usize,
+    pub total: usize,
+}
+
 pub struct Studio {
     pub paths: Paths,
     pub settings: Settings,
@@ -119,6 +136,7 @@ pub struct Studio {
     pub loader: Loader,
     pub import: Option<ImportJob>,
     pub export: Option<ExportJob>,
+    pub sync: Option<SyncJob>,
     pub toast: Option<Toast>,
     pub dialog: Option<Dialog>,
     pub confirm_remove: Option<Vec<i64>>,
@@ -168,6 +186,7 @@ impl Studio {
             loader,
             import: None,
             export: None,
+            sync: None,
             toast: None,
             dialog: None,
             confirm_remove: None,
@@ -271,6 +290,20 @@ impl Studio {
         self.selected.insert(id);
         self.anchor = Some(id);
         self.active = Some(id);
+    }
+
+    /// A Ctrl or Shift click on a filmstrip photo while developing: picks it as a place to sync to
+    /// without leaving the open photo.
+    pub fn click_pick(&mut self, id: i64, mods: egui::Modifiers) {
+        let open = self.viewer;
+        if let Some(v) = open {
+            self.selected.insert(v);
+        }
+        self.click_select(id, mods);
+        if let Some(v) = open {
+            self.selected.insert(v);
+            self.active = Some(v);
+        }
     }
 
     /// A click on a cell: plain, with Ctrl/Cmd to toggle, or with Shift to select a range.
@@ -492,6 +525,80 @@ impl Studio {
         }
     }
 
+    /// The photo to sync from and the photos to sync onto: the open photo and the rest of the
+    /// selection, or in the grid the photo clicked last and the rest of the selection.
+    pub fn sync_pair(&self) -> Option<(i64, Vec<i64>)> {
+        let from = match self.viewer {
+            Some(v) => v,
+            None => self.active.filter(|a| self.selected.contains(a))?,
+        };
+        let to: Vec<i64> = self.photos.iter().filter(|p| self.selected.contains(&p.id) && p.id != from).map(|p| p.id).collect();
+        (!to.is_empty()).then_some((from, to))
+    }
+
+    /// The saved or open edit of a photo.
+    fn current_edit(&self, id: i64) -> Edit {
+        match (&self.dev, self.viewer) {
+            (Some(d), Some(v)) if v == id => d.edit.clone(),
+            _ => self.photo(id).and_then(|p| p.edit.clone()).unwrap_or_default(),
+        }
+    }
+
+    /// Puts the chosen groups of one photo's settings on others, optionally evening out how
+    /// bright they look.
+    fn sync(&mut self, ctx: &egui::Context, from: i64, to: Vec<i64>, parts: glint_core::develop::PasteParts, even: bool) {
+        let src = self.current_edit(from);
+        if !even {
+            for id in &to {
+                let cur = self.current_edit(*id);
+                self.store_edit(&[*id], &cur.paste_parts(&src, &parts));
+            }
+            self.say(format!("Synced settings onto {}", plural(to.len(), "photo", "photos")));
+            return;
+        }
+        let Some(src_photo) = self.photo(from).cloned() else { return };
+        let targets: Vec<(Photo, Edit)> = to.iter().filter_map(|id| self.photo(*id).cloned().map(|p| { let e = self.current_edit(*id); (p, e) })).collect();
+        let total = targets.len();
+        let (tx, rx) = mpsc::channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            use glint_core::develop::{exposure_to_match, median_brightness, render};
+            let want = glint_core::thumbs::load_oriented(&src_photo, 512).map(|b| median_brightness(&render(&b, &src)));
+            let mut out = Vec::new();
+            for (i, (p, cur)) in targets.into_iter().enumerate() {
+                let mut e = cur.paste_parts(&src, &parts);
+                if let (Some(w), Some(b)) = (want, glint_core::thumbs::load_oriented(&p, 512)) {
+                    e.exposure = exposure_to_match(&b, &e, w);
+                }
+                out.push((p.id, e));
+                let _ = tx.send(SyncMsg::Progress(i + 1));
+                ctx2.request_repaint();
+            }
+            let _ = tx.send(SyncMsg::Done(out));
+            ctx2.request_repaint();
+        });
+        self.sync = Some(SyncJob { rx, done: 0, total });
+    }
+
+    /// Takes news from a running sync. Call once per frame.
+    pub fn poll_sync(&mut self) {
+        let Some(job) = &mut self.sync else { return };
+        let mut finished = None;
+        while let Ok(m) = job.rx.try_recv() {
+            match m {
+                SyncMsg::Progress(n) => job.done = n,
+                SyncMsg::Done(v) => finished = Some(v),
+            }
+        }
+        let Some(results) = finished else { return };
+        self.sync = None;
+        let n = results.len();
+        for (id, e) in results {
+            self.store_edit(&[id], &e);
+        }
+        self.say(format!("Synced settings onto {} and matched their brightness", plural(n, "photo", "photos")));
+    }
+
     /// Puts the copied settings (the chosen groups) on the selected photos.
     fn paste(&mut self, parts: &glint_core::develop::PasteParts) {
         let Some(clip) = self.clip.clone() else {
@@ -581,6 +688,24 @@ impl Studio {
                 self.settings.save(&self.paths.config);
                 self.dialog = None;
                 self.paste(&parts);
+            }
+            Action::OpenSync => {
+                if self.sync.is_some() {
+                    self.say("Still syncing");
+                } else if let Some((from, to)) = self.sync_pair() {
+                    self.dialog = Some(Dialog::Sync { from, to });
+                } else if self.viewer.is_some() {
+                    self.say("Ctrl+click other photos in the strip below to pick where to sync to");
+                } else {
+                    self.say("Select two or more photos. The one you clicked last is synced onto the rest");
+                }
+            }
+            Action::SyncChosen => {
+                let (parts, even) = (self.settings.sync.clone(), self.settings.sync_match);
+                self.settings.save(&self.paths.config);
+                if let Some(Dialog::Sync { from, to }) = self.dialog.take() {
+                    self.sync(ctx, from, to, parts, even);
+                }
             }
             Action::ResetEdits => {
                 let ids = self.targets();

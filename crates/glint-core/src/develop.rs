@@ -757,6 +757,32 @@ pub fn auto_tone(img: &RgbaImage) -> [f32; 6] {
     [e.exposure, e.contrast, e.highlights, e.shadows, e.whites, e.blacks].map(|v| (v * 100.0).round() / 100.0)
 }
 
+/// How bright a picture looks: the middle brightness of its pixels, 0 (black) to 1 (white).
+pub fn median_brightness(img: &RgbaImage) -> f32 {
+    let step = (img.width() as usize * img.height() as usize / 40_000).max(1);
+    let mut l: Vec<f32> = img.as_raw().chunks_exact(4).step_by(step).filter(|p| p[3] > 0).map(|p| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0).collect();
+    if l.is_empty() {
+        return 0.45;
+    }
+    l.sort_by(|a, b| a.total_cmp(b));
+    l[l.len() / 2]
+}
+
+/// The exposure (in stops) that makes this picture, developed with `edit`, look as bright as
+/// `want` (a `median_brightness`). Everything else in `edit` stays as it is.
+pub fn exposure_to_match(base: &RgbaImage, edit: &Edit, want: f32) -> f32 {
+    let small = small_copy(base);
+    let mut e = edit.clone();
+    for _ in 0..4 {
+        let b = median_brightness(&render(&small, &e));
+        if (b.max(0.01) / want.max(0.01)).ln().abs() < 0.03 {
+            break;
+        }
+        e.exposure = (e.exposure + (want.max(0.01) / b.max(0.01)).log2().clamp(-2.0, 2.0) * 0.9).clamp(-4.0, 4.0);
+    }
+    (e.exposure * 100.0).round() / 100.0
+}
+
 // ---- geometry ----------------------------------------------------------------------------------
 
 /// The largest crop with the picture's own shape that fits inside the picture after it is
@@ -1369,6 +1395,22 @@ mod timing {
         let p = color(&strong, &Edit { temp: t, tint: ti, ..Edit::default() }).get_pixel(5, 5).0;
         assert!((p[0] as i32 - p[2] as i32).abs() < 8 && (p[1] as i32 - p[2] as i32).abs() < 8, "{p:?}");
         assert!(kelvin_for(0.0) == 5500.0 && kelvin_for(50.0) > 5500.0 && kelvin_for(-50.0) < 5500.0);
+    }
+
+    #[test]
+    fn matching_brightness_pulls_a_dark_picture_up_to_a_bright_one() {
+        let flat = |v: u8| RgbaImage::from_fn(60, 40, |x, _| { let g = (v as u32 + x / 2).min(255) as u8; Rgba([g, g, g, 255]) });
+        let (dark, bright) = (flat(40), flat(110));
+        let want = median_brightness(&render(&bright, &Edit::default()));
+        let ex = exposure_to_match(&dark, &Edit::default(), want);
+        assert!(ex > 0.5, "should brighten: {ex}");
+        let got = median_brightness(&render(&dark, &Edit { exposure: ex, ..Edit::default() }));
+        assert!((got - want).abs() < 0.04, "{got} vs {want}");
+        // Already matching: nothing to do.
+        assert!(exposure_to_match(&bright, &Edit::default(), want).abs() < 0.1);
+        // Other settings are left alone.
+        let ex2 = exposure_to_match(&dark, &Edit { contrast: 20.0, ..Edit::default() }, want);
+        assert!(ex2 > 0.3);
     }
 
     #[test]

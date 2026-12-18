@@ -1,4 +1,16 @@
-# Glint 0.15.0
+# Glint 0.16.0
+
+- **Sync settings.** Select two or more photos and choose **Sync settings…** (right-click, or
+  Ctrl+Shift+S). The photo you clicked last is the source; pick which groups of its settings go
+  onto the rest (white balance, tone, curve, color, mixer, grading, detail, effects, masks,
+  crop). Nothing is copied to the clipboard, so your copied settings stay as they were.
+- **Even out brightness.** An option in the same window sets each photo's exposure so it looks
+  as bright as the source, handy for a run of shots taken as the light changed.
+- **While developing**, Ctrl+click (or Shift+click) photos in the strip below to pick where to
+  sync to, then press **Sync…** under the settings. Clicking a photo without a key still opens it.
+- Fixed: the Paste settings window could show a second, empty window on top of it.
+
+## Glint 0.15.0
 
 - **Lens fixes.** In the Crop tool, a new Lens section has **Distortion** (plus straightens
   lines that bow outward, minus the other way; the picture is zoomed just enough to avoid empty

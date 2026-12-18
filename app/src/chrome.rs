@@ -117,10 +117,11 @@ pub fn show_dialogs(ctx: &egui::Context, s: &mut Studio) {
     };
     crate::export_ui::window(ctx, s);
     crate::export_ui::paste_window(ctx, s);
+    crate::export_ui::sync_window(ctx, s);
     if let Some(d) = &s.dialog {
         let (title, about) = match d {
             Dialog::Export { .. } => return,
-            Dialog::Paste => ("Paste settings", false),
+            Dialog::Paste | Dialog::Sync { .. } => return,
             Dialog::About => ("About Glint", true),
             Dialog::Shortcuts => ("Keyboard shortcuts", false),
         };
@@ -184,6 +185,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Undo and redo", "Ctrl+Z, Ctrl+Shift+Z"),
         ("Copy and paste settings", "Ctrl+Shift+C, Ctrl+Shift+V"),
         ("Choose what to paste", "Ctrl+Alt+V"),
+        ("Sync settings onto the other selected photos", "Ctrl+Shift+S"),
         ("Show or hide details", "I"),
         ("Focus the search", "Ctrl+F"),
     ];

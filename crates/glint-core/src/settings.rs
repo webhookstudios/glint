@@ -53,6 +53,9 @@ pub struct Settings {
     pub show_info: bool,
     /// What the paste chooser last had ticked.
     pub paste: crate::develop::PasteParts,
+    /// What the sync window last had ticked, and whether it evens out brightness.
+    pub sync: crate::develop::PasteParts,
+    pub sync_match: bool,
     pub assistant_open: bool,
     /// "claude" or a preset id from the assistant.
     pub assistant_provider: String,
@@ -75,6 +78,8 @@ impl Default for Settings {
             last_import_dir: String::new(),
             show_info: true,
             paste: Default::default(),
+            sync: Default::default(),
+            sync_match: false,
             assistant_open: false,
             assistant_provider: "claude".into(),
             assistant_model: String::new(),

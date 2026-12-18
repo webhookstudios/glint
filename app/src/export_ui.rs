@@ -178,16 +178,7 @@ pub fn paste_window(ctx: &egui::Context, s: &mut Studio) {
         ui.label(RichText::new(format!("Onto {}. Tick what to bring over.", plural(n, "photo", "photos"))).small().color(p.muted));
         ui.add_space(6.0);
         let q = &mut s.settings.paste;
-        ui.checkbox(&mut q.white_balance, "White balance");
-        ui.checkbox(&mut q.tone, "Exposure and tone (exposure, contrast, highlights, shadows, whites, blacks)");
-        ui.checkbox(&mut q.curve, "Tone curve");
-        ui.checkbox(&mut q.color, "Color (vibrance, saturation, black and white)");
-        ui.checkbox(&mut q.mixer, "Color mixer");
-        ui.checkbox(&mut q.grading, "Color grading");
-        ui.checkbox(&mut q.detail, "Detail (clarity, sharpening, noise reduction)");
-        ui.checkbox(&mut q.effects, "Effects (vignette)");
-        ui.checkbox(&mut q.masks, "Gradient and radial masks");
-        ui.checkbox(&mut q.geometry, "Crop, straighten and turn");
+        parts_boxes(ui, q);
         ui.label(RichText::new("Brush masks and spot removal belong to one picture and are never copied.").small().color(p.muted));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -210,6 +201,65 @@ pub fn paste_window(ctx: &egui::Context, s: &mut Studio) {
     });
     if go {
         s.actions.push(Action::PasteChosen);
+    }
+    if !open {
+        s.dialog = None;
+    }
+}
+
+/// The tick boxes for the groups of settings to bring over.
+fn parts_boxes(ui: &mut egui::Ui, q: &mut glint_core::develop::PasteParts) {
+    ui.checkbox(&mut q.white_balance, "White balance");
+    ui.checkbox(&mut q.tone, "Exposure and tone (exposure, contrast, highlights, shadows, whites, blacks)");
+    ui.checkbox(&mut q.curve, "Tone curve");
+    ui.checkbox(&mut q.color, "Color (vibrance, saturation, black and white)");
+    ui.checkbox(&mut q.mixer, "Color mixer");
+    ui.checkbox(&mut q.grading, "Color grading");
+    ui.checkbox(&mut q.detail, "Detail (clarity, sharpening, noise reduction)");
+    ui.checkbox(&mut q.effects, "Effects (vignette)");
+    ui.checkbox(&mut q.masks, "Gradient and radial masks");
+    ui.checkbox(&mut q.geometry, "Crop, straighten and turn");
+}
+
+/// The window that syncs one photo's settings onto the others selected.
+pub fn sync_window(ctx: &egui::Context, s: &mut Studio) {
+    let Some(Dialog::Sync { from, to }) = &s.dialog else { return };
+    let (from, n) = (*from, to.len());
+    let name = s.photo(from).map(|p| p.name.clone()).unwrap_or_default();
+    let p = kit::palette(ctx);
+    let frame = egui::Frame::window(&ctx.global_style()).fill(p.popover_bg).stroke(Stroke::new(1.0, p.line)).corner_radius(egui::CornerRadius::same(16)).inner_margin(Margin::same(20));
+    let mut open = true;
+    let mut go = false;
+    egui::Window::new("Sync settings").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).default_width(360.0).frame(frame).show(ctx, |ui| {
+        ui.label(RichText::new(format!("From {name} onto {}. Tick what to bring over.", plural(n, "other photo", "other photos"))).small().color(p.muted));
+        ui.add_space(6.0);
+        let q = &mut s.settings.sync;
+        parts_boxes(ui, q);
+        ui.label(RichText::new("Brush masks and spot removal belong to one picture and are never copied.").small().color(p.muted));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.small_button("All").clicked() {
+                *q = glint_core::develop::PasteParts::all();
+            }
+            if ui.small_button("None").clicked() {
+                *q = glint_core::develop::PasteParts::none();
+            }
+        });
+        ui.add_space(4.0);
+        ui.checkbox(&mut s.settings.sync_match, "Even out brightness (set each photo's exposure to look as bright as this one)");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let ok = s.settings.sync.any() || s.settings.sync_match;
+            if ui.add_enabled(ok, egui::Button::new(RichText::new("Sync").strong())).clicked() {
+                go = true;
+            }
+            if ui.button("Cancel").clicked() {
+                s.dialog = None;
+            }
+        });
+    });
+    if go {
+        s.actions.push(Action::SyncChosen);
     }
     if !open {
         s.dialog = None;

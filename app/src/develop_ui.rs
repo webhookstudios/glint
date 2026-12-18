@@ -191,6 +191,7 @@ pub fn show_filmstrip(ui: &mut Ui, s: &mut Studio) {
     ui.data_mut(|d| d.insert_temp(seen, current));
     let mut visible: HashSet<i64> = HashSet::new();
     let mut go: Option<i64> = None;
+    let mut pick: Option<(i64, egui::Modifiers)> = None;
     egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_source(egui::containers::scroll_area::ScrollSource::ALL).show_viewport(ui, |ui, viewport| {
         let (full, _) = ui.allocate_exact_size(Vec2::new(n as f32 * (CELL + GAP), CELL + 4.0), Sense::hover());
         if moved && let Some(i) = current.and_then(|c| s.index_of(c)) {
@@ -223,13 +224,25 @@ pub fn show_filmstrip(ui: &mut Ui, s: &mut Studio) {
             if photo.edit.is_some() {
                 ui.painter().circle_filled(Pos2::new(rect.right() - 8.0, rect.top() + 8.0), 3.5, p.accent);
             }
-            if resp.clicked() && !here {
-                go = Some(photo.id);
+            if s.selected.contains(&photo.id) && !here {
+                ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.0, p.accent.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+                ui.painter().circle_filled(Pos2::new(rect.left() + 9.0, rect.top() + 9.0), 4.5, p.accent);
+            }
+            if resp.clicked() {
+                let m = ui.input(|i| i.modifiers);
+                if m.command || m.shift {
+                    pick = Some((photo.id, m));
+                } else if !here {
+                    go = Some(photo.id);
+                }
             }
             resp.on_hover_text(&photo.name);
         }
     });
     s.loader.tidy(&visible, &HashSet::new());
+    if let Some((id, m)) = pick {
+        s.click_pick(id, m);
+    }
     if let Some(id) = go {
         s.actions.push(Action::Develop(id));
     }
@@ -667,6 +680,9 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
             }
             if ui.add_enabled(clip.is_some(), egui::Button::new("Paste…")).on_hover_text("Choose what to paste (Ctrl+Alt+V)").clicked() {
                 actions.push(Action::OpenPaste);
+            }
+            if ui.button("Sync…").on_hover_text("Put these settings on the other photos you picked in the strip below, Ctrl+click to pick (Ctrl+Shift+S)").clicked() {
+                actions.push(Action::OpenSync);
             }
             if ui.add_enabled(dev.edit != Edit::default(), egui::Button::new("Reset all")).clicked() {
                 dev.edit = Edit::default();
@@ -1270,6 +1286,75 @@ mod tests {
         assert_eq!(pasted.exposure, 1.2);
         s.apply_action(&ctx, Action::LeaveDevelop);
         assert!(s.dev.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sync_puts_one_photos_settings_on_the_rest_and_can_match_brightness() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-sync", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for (n, v) in [("a", 40u8), ("b", 90), ("c", 150)] {
+            image::RgbImage::from_fn(200, 120, |x, _| { let g = (v as u32 + x / 8) as u8; image::Rgb([g, g, g]) }).save(root.join(format!("photos/{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        let by = |s: &Studio, n: &str| s.photos.iter().find(|p| p.name.starts_with(n)).unwrap().id;
+        let (a, b, c) = (by(&s, "a"), by(&s, "b"), by(&s, "c"));
+
+        // Nothing to sync with one photo selected.
+        s.select_only(c);
+        s.apply_action(&ctx, Action::OpenSync);
+        assert!(s.dialog.is_none());
+
+        // c is the source: a look plus a crop. Select all, with c clicked last.
+        s.store_edit(&[c], &Edit { contrast: 25.0, temp: 12.0, crop: Some([0.1, 0.1, 0.5, 0.5]), ..Default::default() });
+        s.store_edit(&[a], &Edit { vignette: -30.0, ..Default::default() });
+        s.selected = [a, b, c].into_iter().collect();
+        s.active = Some(c);
+        s.apply_action(&ctx, Action::OpenSync);
+        assert!(matches!(&s.dialog, Some(crate::state::Dialog::Sync { from, to }) if *from == c && to.len() == 2));
+        s.settings.sync_match = false;
+        s.apply_action(&ctx, Action::SyncChosen);
+        assert!(s.dialog.is_none());
+        let ea = s.catalog.photo(a).unwrap().edit.unwrap();
+        assert_eq!((ea.contrast, ea.temp, ea.vignette, ea.crop), (25.0, 12.0, 0.0, None), "the look comes over, the crop does not");
+        assert_eq!(s.catalog.photo(c).unwrap().edit.unwrap().contrast, 25.0, "the source is untouched");
+
+        // With brightness matching, the dark one is lifted and the bright one pulled down.
+        s.selected = [a, b, c].into_iter().collect();
+        s.active = Some(b);
+        s.settings.sync = glint_core::develop::PasteParts::none();
+        s.settings.sync_match = true;
+        s.apply_action(&ctx, Action::OpenSync);
+        s.apply_action(&ctx, Action::SyncChosen);
+        assert!(s.sync.is_some());
+        for _ in 0..300 {
+            s.poll_sync();
+            if s.sync.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(s.sync.is_none(), "sync never finished");
+        let ex = |s: &Studio, id: i64| s.catalog.photo(id).unwrap().edit.map(|e| e.exposure).unwrap_or(0.0);
+        assert!(ex(&s, a) > 0.3, "dark one lifted: {}", ex(&s, a));
+        assert!(ex(&s, c) < -0.2, "bright one pulled down: {}", ex(&s, c));
+
+        // While developing, Ctrl+click in the strip picks places to sync to without leaving the photo.
+        s.apply_action(&ctx, Action::Develop(b));
+        assert!(s.sync_pair().is_none());
+        s.click_pick(c, egui::Modifiers::COMMAND);
+        assert_eq!(s.viewer, Some(b));
+        assert_eq!(s.sync_pair(), Some((b, vec![c])));
+        s.apply_action(&ctx, Action::OpenSync);
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))), ..Default::default() };
+        sedge_kit::install_fonts(&ctx);
+        let mut out = ctx.run_ui(raw, |ui| crate::export_ui::sync_window(ui.ctx(), &mut s));
+        out.textures_delta.clear();
+        assert!(matches!(s.dialog, Some(crate::state::Dialog::Sync { .. })));
         let _ = std::fs::remove_dir_all(&root);
     }
 
