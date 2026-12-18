@@ -228,6 +228,28 @@ impl Dev {
         }
     }
 
+    /// Every state of the edit, oldest first, and which one is showing.
+    pub fn states(&self) -> (Vec<&Edit>, usize) {
+        let mut v: Vec<&Edit> = self.undo.iter().collect();
+        let cur = v.len();
+        v.push(&self.edit);
+        v.extend(self.redo.iter().rev());
+        (v, cur)
+    }
+
+    /// Goes to any state in the history list.
+    pub fn jump(&mut self, i: usize) {
+        let (all, cur) = self.states();
+        if i == cur || i >= all.len() {
+            return;
+        }
+        let all: Vec<Edit> = all.into_iter().cloned().collect();
+        self.edit = all[i].clone();
+        self.undo = all[..i].to_vec();
+        self.redo = all[i + 1..].iter().rev().cloned().collect();
+        self.last_change = Instant::now();
+    }
+
     pub fn dirty(&self) -> bool {
         self.edit != self.saved
     }
@@ -367,5 +389,37 @@ mod tests {
     fn fitting_a_shape_centers_it() {
         let r = fit_aspect([0.0, 0.0, 1.0, 1.0], 2.0);
         assert!((r[2] - 1.0).abs() < 1e-6 && (r[3] - 0.5).abs() < 1e-6 && (r[1] - 0.25).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn jumping_in_the_history_moves_between_states_and_keeps_undo_and_redo_working() {
+        let ctx = egui::Context::default();
+        let mut d = Dev::open(&ctx, &Photo::default());
+        let steps = [1.0f32, 2.0, 3.0];
+        for v in steps {
+            let before = d.edit.clone();
+            d.edit.exposure = v;
+            d.after_ui(&before, false);
+        }
+        let (all, cur) = d.states();
+        assert_eq!((all.len(), cur), (4, 3));
+        d.jump(1);
+        assert_eq!(d.edit.exposure, 1.0);
+        assert_eq!((d.undo.len(), d.redo.len()), (1, 2));
+        d.redo();
+        assert_eq!(d.edit.exposure, 2.0);
+        d.jump(3);
+        assert_eq!(d.edit.exposure, 3.0);
+        d.undo();
+        d.undo();
+        d.undo();
+        assert_eq!(d.edit.exposure, 0.0);
+        d.jump(99);
+        assert_eq!(d.edit.exposure, 0.0);
     }
 }

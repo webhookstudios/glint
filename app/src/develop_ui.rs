@@ -414,10 +414,41 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
         section(ui, "Effects", false, |ui| {
             slider(ui, "Vignette", &mut e.vignette, -100.0..=100.0, 1.0, 0);
         });
+        section(ui, "History", false, |ui| history(ui, dev));
         ui.add_space(8.0);
         let p = kit::palette(ui.ctx());
         ui.label(RichText::new("Your original file is never changed. Edits are saved with the photo in Glint.").small().color(p.muted));
     });
+}
+
+/// Every step of this editing session, newest first. Click one to go back (or forward) to it.
+fn history(ui: &mut Ui, dev: &mut Dev) {
+    let p = kit::palette(ui.ctx());
+    let (rows, cur): (Vec<String>, usize) = {
+        let (states, cur) = dev.states();
+        let mut rows = vec!["Opened".to_string()];
+        for w in states.windows(2) {
+            rows.push(w[0].describe_change(w[1]));
+        }
+        (rows, cur)
+    };
+    if rows.len() == 1 {
+        ui.label(RichText::new("Your changes will be listed here.").small().color(p.muted));
+        return;
+    }
+    let mut go = None;
+    egui::ScrollArea::vertical().max_height(220.0).id_salt("history").show(ui, |ui| {
+        for (i, label) in rows.iter().enumerate().rev() {
+            let now = i == cur;
+            let text = RichText::new(label).size(12.5).color(if now { p.accent } else if i > cur { p.muted } else { p.fg });
+            if ui.selectable_label(now, text).on_hover_text("Go to this step").clicked() {
+                go = Some(i);
+            }
+        }
+    });
+    if let Some(i) = go {
+        dev.jump(i);
+    }
 }
 
 /// Three color wheels: drag inside a wheel to pick the tint (angle is the color, distance is how

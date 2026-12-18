@@ -51,6 +51,8 @@ pub struct Settings {
     pub sort: String,
     pub last_import_dir: String,
     pub show_info: bool,
+    /// What the paste chooser last had ticked.
+    pub paste: crate::develop::PasteParts,
     pub assistant_open: bool,
     /// "claude" or a preset id from the assistant.
     pub assistant_provider: String,
@@ -72,6 +74,7 @@ impl Default for Settings {
             sort: "newest".into(),
             last_import_dir: String::new(),
             show_info: true,
+            paste: Default::default(),
             assistant_open: false,
             assistant_provider: "claude".into(),
             assistant_model: String::new(),

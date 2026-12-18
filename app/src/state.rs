@@ -44,6 +44,9 @@ pub enum Action {
     LeaveDevelop,
     CopyEdit,
     PasteEdit,
+    /// Open the window that picks which settings to paste.
+    OpenPaste,
+    PasteChosen,
     ResetEdits,
     /// Open the Export window for the selected photos.
     OpenExport,
@@ -65,6 +68,8 @@ pub enum Dialog {
     Shortcuts,
     /// The photos to export, and whether to make contact sheets instead.
     Export { ids: Vec<i64>, sheet: bool },
+    /// Choose which of the copied settings to paste.
+    Paste,
 }
 
 pub struct Toast {
@@ -487,6 +492,29 @@ impl Studio {
         }
     }
 
+    /// Puts the copied settings (the chosen groups) on the selected photos.
+    fn paste(&mut self, parts: &glint_core::develop::PasteParts) {
+        let Some(clip) = self.clip.clone() else {
+            self.say("Copy settings from a photo first");
+            return;
+        };
+        let ids = self.targets();
+        for id in &ids {
+            let cur = self.photo(*id).and_then(|p| p.edit.clone()).unwrap_or_default();
+            self.store_edit(&[*id], &cur.paste_parts(&clip, parts));
+        }
+        if let (Some(d), Some(v)) = (self.dev.as_mut(), self.viewer)
+            && ids.contains(&v)
+        {
+            // Like a slider change, so it can be undone.
+            d.undo.push(d.edit.clone());
+            d.redo.clear();
+            d.edit = d.edit.paste_parts(&clip, parts);
+            d.saved = d.edit.clone();
+        }
+        self.say(format!("Pasted settings on {}", plural(ids.len(), "photo", "photos")));
+    }
+
     pub fn apply_action(&mut self, ctx: &egui::Context, a: Action) {
         match a {
             Action::PickFolder => self.pick(ctx, Pick::ImportFolder),
@@ -538,24 +566,21 @@ impl Studio {
                     self.say("Settings copied");
                 }
             }
-            Action::PasteEdit => {
-                if let Some(clip) = self.clip.clone() {
-                    let ids = self.targets();
-                    for id in &ids {
-                        let cur = self.photo(*id).and_then(|p| p.edit.clone()).unwrap_or_default();
-                        let e = clip.with_geometry_of(&cur);
-                        self.store_edit(&[*id], &e);
-                    }
-                    if let (Some(d), Some(v)) = (self.dev.as_mut(), self.viewer) {
-                        if ids.contains(&v) {
-                            d.edit = clip.with_geometry_of(&d.edit);
-                            d.saved = d.edit.clone();
-                        }
-                    }
-                    self.say(format!("Pasted settings on {}", plural(ids.len(), "photo", "photos")));
-                } else {
+            Action::PasteEdit => self.paste(&glint_core::develop::PasteParts::default()),
+            Action::OpenPaste => {
+                if self.clip.is_none() {
                     self.say("Copy settings from a photo first");
+                } else if self.targets().is_empty() {
+                    self.say("Select a photo to paste onto");
+                } else {
+                    self.dialog = Some(Dialog::Paste);
                 }
+            }
+            Action::PasteChosen => {
+                let parts = self.settings.paste.clone();
+                self.settings.save(&self.paths.config);
+                self.dialog = None;
+                self.paste(&parts);
             }
             Action::ResetEdits => {
                 let ids = self.targets();

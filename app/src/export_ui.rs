@@ -156,6 +156,58 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
     }
 }
 
+/// The window that picks which groups of the copied settings to paste.
+pub fn paste_window(ctx: &egui::Context, s: &mut Studio) {
+    if !matches!(s.dialog, Some(Dialog::Paste)) {
+        return;
+    }
+    let p = kit::palette(ctx);
+    let frame = egui::Frame::window(&ctx.global_style()).fill(p.popover_bg).stroke(Stroke::new(1.0, p.line)).corner_radius(egui::CornerRadius::same(16)).inner_margin(Margin::same(20));
+    let n = s.targets().len();
+    let mut open = true;
+    let mut go = false;
+    egui::Window::new("Paste settings").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).default_width(340.0).frame(frame).show(ctx, |ui| {
+        ui.label(RichText::new(format!("Onto {}. Tick what to bring over.", plural(n, "photo", "photos"))).small().color(p.muted));
+        ui.add_space(6.0);
+        let q = &mut s.settings.paste;
+        ui.checkbox(&mut q.white_balance, "White balance");
+        ui.checkbox(&mut q.tone, "Exposure and tone (exposure, contrast, highlights, shadows, whites, blacks)");
+        ui.checkbox(&mut q.curve, "Tone curve");
+        ui.checkbox(&mut q.color, "Color (vibrance, saturation, black and white)");
+        ui.checkbox(&mut q.mixer, "Color mixer");
+        ui.checkbox(&mut q.grading, "Color grading");
+        ui.checkbox(&mut q.detail, "Detail (clarity, sharpening, noise reduction)");
+        ui.checkbox(&mut q.effects, "Effects (vignette)");
+        ui.checkbox(&mut q.masks, "Gradient and radial masks");
+        ui.checkbox(&mut q.geometry, "Crop, straighten and turn");
+        ui.label(RichText::new("Brush masks and spot removal belong to one picture and are never copied.").small().color(p.muted));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.small_button("All").clicked() {
+                *q = glint_core::develop::PasteParts::all();
+            }
+            if ui.small_button("None").clicked() {
+                *q = glint_core::develop::PasteParts::none();
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(q.any(), egui::Button::new(RichText::new("Paste").strong())).clicked() {
+                go = true;
+            }
+            if ui.button("Cancel").clicked() {
+                s.dialog = None;
+            }
+        });
+    });
+    if go {
+        s.actions.push(Action::PasteChosen);
+    }
+    if !open {
+        s.dialog = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

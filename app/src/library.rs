@@ -413,6 +413,10 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
         s.actions.push(Action::PasteEdit);
         ui.close();
     }
+    if s.clip.is_some() && ui.button(format!("{}  Paste settings…", icons::CLIPBOARD_TEXT)).on_hover_text("Choose which settings to paste").clicked() {
+        s.actions.push(Action::OpenPaste);
+        ui.close();
+    }
     if photo.edit.is_some() && ui.button(format!("{}  Reset edits", icons::ARROW_U_UP_LEFT)).clicked() {
         s.actions.push(Action::ResetEdits);
         ui.close();

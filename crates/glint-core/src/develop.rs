@@ -96,7 +96,135 @@ impl Default for Edit {
     }
 }
 
+/// Which groups of settings a paste brings along.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PasteParts {
+    pub white_balance: bool,
+    pub tone: bool,
+    pub curve: bool,
+    pub color: bool,
+    pub mixer: bool,
+    pub grading: bool,
+    pub detail: bool,
+    pub effects: bool,
+    /// Crop, straighten, turn and flip.
+    pub geometry: bool,
+    /// Gradient and radial masks. A photo's own brush masks and spots always stay with it.
+    pub masks: bool,
+}
+
+impl Default for PasteParts {
+    fn default() -> Self {
+        Self { white_balance: true, tone: true, curve: true, color: true, mixer: true, grading: true, detail: true, effects: true, geometry: false, masks: true }
+    }
+}
+
+impl PasteParts {
+    pub fn none() -> Self {
+        Self { white_balance: false, tone: false, curve: false, color: false, mixer: false, grading: false, detail: false, effects: false, geometry: false, masks: false }
+    }
+    pub fn all() -> Self {
+        Self { geometry: true, ..Default::default() }
+    }
+    pub fn any(&self) -> bool {
+        *self != Self::none()
+    }
+}
+
 impl Edit {
+    /// This edit with the chosen groups of settings taken from `from`.
+    pub fn paste_parts(&self, from: &Edit, p: &PasteParts) -> Edit {
+        let mut e = self.clone();
+        if p.white_balance {
+            e.temp = from.temp;
+            e.tint = from.tint;
+        }
+        if p.tone {
+            e.exposure = from.exposure;
+            e.contrast = from.contrast;
+            e.highlights = from.highlights;
+            e.shadows = from.shadows;
+            e.whites = from.whites;
+            e.blacks = from.blacks;
+        }
+        if p.curve {
+            e.curves = from.curves.clone();
+        }
+        if p.color {
+            e.vibrance = from.vibrance;
+            e.saturation = from.saturation;
+            e.bw = from.bw;
+        }
+        if p.mixer {
+            e.hsl = from.hsl;
+        }
+        if p.grading {
+            e.grade = from.grade;
+            e.grade_balance = from.grade_balance;
+        }
+        if p.detail {
+            e.clarity = from.clarity;
+            e.sharpen = from.sharpen;
+            e.noise = from.noise;
+        }
+        if p.effects {
+            e.vignette = from.vignette;
+        }
+        if p.geometry {
+            e.crop = from.crop;
+            e.angle = from.angle;
+            e.rot90 = from.rot90;
+            e.flip_h = from.flip_h;
+            e.flip_v = from.flip_v;
+        }
+        if p.masks {
+            let mut locals: Vec<Local> = from.locals.iter().filter(|l| !l.is_photo_specific()).cloned().collect();
+            locals.extend(self.locals.iter().filter(|l| l.is_photo_specific()).cloned());
+            e.locals = locals;
+        }
+        e
+    }
+
+    /// A few words saying what differs between two edits, for the history list.
+    pub fn describe_change(&self, to: &Edit) -> String {
+        let nums: [(&str, f32, f32, usize); 18] = [
+            ("Exposure", self.exposure, to.exposure, 2), ("Contrast", self.contrast, to.contrast, 0), ("Highlights", self.highlights, to.highlights, 0),
+            ("Shadows", self.shadows, to.shadows, 0), ("Whites", self.whites, to.whites, 0), ("Blacks", self.blacks, to.blacks, 0),
+            ("Temperature", self.temp, to.temp, 0), ("Tint", self.tint, to.tint, 0), ("Vibrance", self.vibrance, to.vibrance, 0),
+            ("Saturation", self.saturation, to.saturation, 0), ("Clarity", self.clarity, to.clarity, 0), ("Sharpening", self.sharpen, to.sharpen, 0),
+            ("Noise reduction", self.noise, to.noise, 0), ("Vignette", self.vignette, to.vignette, 0), ("Straighten", self.angle, to.angle, 1),
+            ("Balance", self.grade_balance, to.grade_balance, 0), ("", 0.0, 0.0, 0), ("", 0.0, 0.0, 0),
+        ];
+        let mut parts: Vec<String> = nums.iter().filter(|n| !n.0.is_empty() && n.1 != n.2).map(|n| format!("{} {:+.*}", n.0, n.3, n.2)).collect();
+        if self.bw != to.bw {
+            parts.push(if to.bw { "Black and white".into() } else { "Color".into() });
+        }
+        if self.hsl != to.hsl {
+            parts.push("Color mixer".into());
+        }
+        if self.grade != to.grade {
+            parts.push("Color grading".into());
+        }
+        if self.curves != to.curves {
+            parts.push("Tone curve".into());
+        }
+        if self.crop != to.crop || self.rot90 != to.rot90 || self.flip_h != to.flip_h || self.flip_v != to.flip_v {
+            parts.push("Crop and turn".into());
+        }
+        if self.locals != to.locals {
+            parts.push("Local edits".into());
+        }
+        if self.spots != to.spots {
+            parts.push("Spot removal".into());
+        }
+        match parts.len() {
+            0 => "No change".into(),
+            1 | 2 => parts.join(", "),
+            n => format!("{}, {} and {} more", parts[0], parts[1], n - 2),
+        }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Edit::default()
     }
@@ -1025,5 +1153,29 @@ mod timing {
         let q = *render(&bright, &e).get_pixel(2, 2);
         assert!(q[0] > q[2] + 5, "{q:?}");
         assert_eq!(render(&dark, &e).get_pixel(2, 2), dark.get_pixel(2, 2));
+    }
+
+    #[test]
+    fn pasting_parts_takes_only_the_chosen_groups() {
+        let from = Edit { exposure: 1.0, temp: 20.0, clarity: 30.0, crop: Some([0.1, 0.1, 0.5, 0.5]), vignette: -20.0, ..Default::default() };
+        let me = Edit { exposure: -1.0, contrast: 40.0, angle: 3.0, ..Default::default() };
+        let tone = me.paste_parts(&from, &PasteParts { tone: true, ..PasteParts::none() });
+        assert_eq!((tone.exposure, tone.temp, tone.clarity, tone.contrast), (1.0, 0.0, 0.0, 0.0));
+        assert_eq!(tone.angle, 3.0, "geometry stays");
+        let all = me.paste_parts(&from, &PasteParts::default());
+        assert_eq!((all.temp, all.clarity, all.vignette, all.crop), (20.0, 30.0, -20.0, None));
+        assert_eq!(me.paste_parts(&from, &PasteParts::all()).crop, from.crop);
+        assert_eq!(me.paste_parts(&from, &PasteParts::none()), me);
+        // The old "paste everything but the crop" behavior is the default choice.
+        assert_eq!(me.paste_parts(&from, &PasteParts::default()), from.with_geometry_of(&me));
+    }
+
+    #[test]
+    fn changes_are_described_in_words() {
+        let a = Edit::default();
+        assert_eq!(a.describe_change(&Edit { exposure: 0.4, ..Default::default() }), "Exposure +0.40");
+        assert_eq!(a.describe_change(&Edit { contrast: -10.0, bw: true, ..Default::default() }), "Contrast -10, Black and white");
+        assert!(a.describe_change(&Edit { contrast: 1.0, tint: 2.0, saturation: 3.0, clarity: 4.0, ..Default::default() }).contains("and 2 more"));
+        assert_eq!(a.describe_change(&a), "No change");
     }
 }

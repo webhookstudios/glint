@@ -1,3 +1,11 @@
+# Glint 0.8.0
+
+History list and paste chooser. Develop has a History section listing every step of the session
+in words (for example "Exposure +0.40"); click a step to go back or forward to it. Ctrl+Alt+V
+(or right-click, Paste settings…) opens a chooser to paste only some of the copied settings:
+white balance, tone, curve, color, mixer, grading, detail, effects, masks, and optionally the
+crop. Ctrl+Shift+V still pastes everything except the crop.
+
 # Glint 0.7.1
 
 Auto white balance and color grading. In Basic, "Auto white balance" makes the average color
