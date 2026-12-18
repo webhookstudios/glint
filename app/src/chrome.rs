@@ -63,6 +63,9 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
                     ui.close();
                 }
             });
+            if kit::icon_button(ui, icons::SPARKLE, "Assistant (Ctrl+J)").clicked() {
+                s.settings.assistant_open = !s.settings.assistant_open;
+            }
             let on = s.settings.show_info;
             if kit::icon_button(ui, icons::SIDEBAR_SIMPLE, if on { "Hide details (I)" } else { "Show details (I)" }).clicked() {
                 s.settings.show_info = !on;
@@ -169,6 +172,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Pick, reject, clear", "P, X, U"),
         ("Color label", "6 red · 7 yellow · 8 green · 9 blue"),
         ("Export the selected photos", "Ctrl+Shift+E"),
+        ("Assistant", "Ctrl+J"),
         ("Select all", "Ctrl+A"),
         ("Remove from Glint", "Delete"),
         ("Edit the photo", "D"),

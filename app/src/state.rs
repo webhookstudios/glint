@@ -121,6 +121,7 @@ pub struct Studio {
     /// Copied settings.
     pub clip: Option<Edit>,
     pub user_presets: Vec<(String, Edit)>,
+    pub ai: crate::assistant_ui::Ai,
 }
 
 impl Studio {
@@ -163,6 +164,7 @@ impl Studio {
             dev: None,
             clip: None,
             user_presets: Vec::new(),
+            ai: Default::default(),
         };
         s.user_presets = std::fs::read_to_string(s.paths.config.join("presets.json")).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         s.refresh();
@@ -188,7 +190,7 @@ impl Studio {
         self.store_edit(&[id], &edit);
     }
 
-    fn store_edit(&mut self, ids: &[i64], edit: &Edit) {
+    pub(crate) fn store_edit(&mut self, ids: &[i64], edit: &Edit) {
         self.catalog.set_edit(ids, edit);
         for id in ids {
             if let Some(i) = self.index_of(*id) {

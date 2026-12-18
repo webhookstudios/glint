@@ -1,3 +1,12 @@
+# Glint 0.6.0
+
+Assistant. Press Ctrl+J (or the sparkle button). Ask in plain words to pick the best photo of a
+series, rate or label a selection, build an album, or suggest an edit. It can list your photos
+and look at a few at a time as small pictures, then proposes changes; nothing happens until you
+press Apply. Works with Claude, ChatGPT, Gemini, Kimi, any chat-completions address, or a local
+model through Ollama (Download button in the setup panel; nothing leaves your computer). API
+keys are kept in a private file on this computer. Not yet: subject and sky masks.
+
 # Glint 0.5.0
 
 Export. Press Ctrl+Shift+E (or right-click, or the main menu) to export the selected photos with

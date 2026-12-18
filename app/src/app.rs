@@ -46,6 +46,9 @@ impl GlintApp {
             if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::I)) {
                 acts.push(Action::PickFolder);
             }
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::J)) {
+                s.settings.assistant_open = !s.settings.assistant_open;
+            }
             if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::F)) {
                 self.focus_search = true;
             }
@@ -209,6 +212,7 @@ impl eframe::App for GlintApp {
         self.studio.loader.pump(&ctx);
         self.studio.poll_import();
         self.studio.poll_export();
+        crate::assistant_ui::tick(&mut self.studio, &ctx);
         if self.studio.viewer.is_none() {
             self.studio.dev = None;
         }
@@ -264,6 +268,7 @@ impl eframe::App for GlintApp {
         });
 
         chrome::show_dialogs(&ctx, &mut self.studio);
+        crate::assistant_ui::window(&ctx, &mut self.studio);
         chrome::toast(&ctx, &mut self.studio);
         if let (Some(before), Some(d)) = (dev_before, self.studio.dev.as_mut()) {
             let down = ctx.input(|i| i.pointer.any_down());

@@ -51,6 +51,11 @@ pub struct Settings {
     pub sort: String,
     pub last_import_dir: String,
     pub show_info: bool,
+    pub assistant_open: bool,
+    /// "claude" or a preset id from the assistant.
+    pub assistant_provider: String,
+    pub assistant_model: String,
+    pub assistant_address: String,
     pub export: crate::export::ExportSettings,
     pub sheet: crate::export::SheetSettings,
 }
@@ -67,6 +72,10 @@ impl Default for Settings {
             sort: "newest".into(),
             last_import_dir: String::new(),
             show_info: true,
+            assistant_open: false,
+            assistant_provider: "claude".into(),
+            assistant_model: String::new(),
+            assistant_address: String::new(),
             export: Default::default(),
             sheet: Default::default(),
         }
