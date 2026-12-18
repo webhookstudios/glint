@@ -75,6 +75,21 @@ pub enum Shape {
     /// An ellipse around `c` with radii `r` (fractions of the long edge) turned by `angle` degrees.
     /// `feather` 0 is a hard edge, 1 fades from the very centre.
     Radial { c: [f32; 2], r: [f32; 2], angle: f32, feather: f32 },
+    /// The sky, found from the picture. `sensitivity` 0 to 1 (higher takes in more); `feather` 0 to 1.
+    Sky { sensitivity: f32, feather: f32 },
+    /// The thing that stands out, found from the picture.
+    Subject { sensitivity: f32, feather: f32 },
+    /// Pixels whose brightness is between `lo` and `hi` (0 to 1).
+    Luminance { lo: f32, hi: f32, feather: f32 },
+    /// Pixels near a color: `hue` and `range` in degrees, `sat_min` 0 to 1.
+    Color { hue: f32, range: f32, sat_min: f32, feather: f32 },
+}
+
+impl Shape {
+    /// Masks that look at the picture to decide where they are.
+    pub fn from_picture(&self) -> bool {
+        matches!(self, Shape::Sky { .. } | Shape::Subject { .. } | Shape::Luminance { .. } | Shape::Color { .. })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +124,10 @@ impl Local {
             Shape::Brush { .. } => "Brush",
             Shape::Linear { .. } => "Linear gradient",
             Shape::Radial { .. } => "Radial gradient",
+            Shape::Sky { .. } => "Sky",
+            Shape::Subject { .. } => "Subject",
+            Shape::Luminance { .. } => "Brightness range",
+            Shape::Color { .. } => "Color range",
         }
     }
 }
@@ -148,7 +167,22 @@ pub enum Weights {
 const RASTER_EDGE: f32 = 1024.0;
 
 impl Weights {
-    /// Prepares the mask for a picture of this size.
+    /// Prepares a mask that finds its area from the picture (sky, subject, ranges). Other masks
+    /// only need the size, as in `new`.
+    pub fn for_picture(shape: &Shape, img: &RgbaImage) -> Weights {
+        use crate::select;
+        let r = match shape {
+            Shape::Sky { sensitivity, feather } => select::sky(img, *sensitivity, *feather),
+            Shape::Subject { sensitivity, feather } => select::subject(img, *sensitivity, *feather),
+            Shape::Luminance { lo, hi, feather } => select::luminance(img, *lo, *hi, *feather),
+            Shape::Color { hue, range, sat_min, feather } => select::color_range(img, *hue, *range, *sat_min, *feather),
+            _ => return Weights::new(shape, img.width(), img.height()),
+        };
+        Weights::Raster { w: r.w, h: r.h, v: r.v }
+    }
+
+    /// Prepares the mask for a picture of this size. Masks that need the picture itself come out
+    /// empty here; use `for_picture` for those.
     pub fn new(shape: &Shape, w: u32, h: u32) -> Weights {
         let (wf, hf) = (w as f32, h as f32);
         let long = wf.max(hf);
@@ -163,6 +197,7 @@ impl Weights {
                 let (sin, cos) = angle.to_radians().sin_cos();
                 Weights::Radial { c: [c[0] * wf, c[1] * hf], rx: (r[0] * long).max(1.0), ry: (r[1] * long).max(1.0), sin, cos, inner: 1.0 - feather.clamp(0.0, 1.0) }
             }
+            Shape::Sky { .. } | Shape::Subject { .. } | Shape::Luminance { .. } | Shape::Color { .. } => Weights::Raster { w: 1, h: 1, v: vec![0.0] },
             Shape::Brush { strokes } => {
                 // Soft masks are smooth, so paint them small and read them back with smoothing.
                 let k = (RASTER_EDGE / long).min(1.0);
@@ -249,12 +284,18 @@ fn paint(v: &mut [f32], rw: usize, rh: usize, s: &Stroke) {
 
 /// Applies every switched-on mask's adjustments to a finished picture.
 pub fn apply_locals(img: &mut RgbaImage, locals: &[Local]) {
+    // Masks that find their own area look at the picture as it was before any local change, so an
+    // earlier mask (darkening the sky, say) does not move a later one.
+    let original = locals.iter().any(|l| l.on && !l.adj.is_zero() && l.shape.from_picture()).then(|| img.clone());
     for l in locals {
         if !l.on || l.adj.is_zero() {
             continue;
         }
         let (w, h) = img.dimensions();
-        let weights = Weights::new(&l.shape, w, h);
+        let weights = match &original {
+            Some(o) if l.shape.from_picture() => Weights::for_picture(&l.shape, o),
+            _ => Weights::new(&l.shape, w, h),
+        };
         let adjusted = develop::color(img, &l.adj.to_edit());
         let (wu, invert) = (w as usize, l.invert);
         img.par_chunks_mut(wu * 4).zip(adjusted.as_raw().par_chunks(wu * 4)).enumerate().for_each(|(y, (row, new))| {

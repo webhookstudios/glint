@@ -10,6 +10,7 @@ pub mod export;
 pub mod heic;
 pub mod import;
 pub mod local;
+pub mod select;
 pub mod meta;
 pub mod rawdev;
 pub mod settings;

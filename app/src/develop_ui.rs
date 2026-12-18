@@ -125,9 +125,37 @@ pub fn show_canvas(ui: &mut Ui, s: &mut Studio) {
         crop_overlay(ui, dev, r);
     } else if dev.local_mode && compare == Compare::Off {
         crate::local_ui::overlay(ui, dev, r);
+    } else if dev.pick_wb {
+        wb_pick(ui, dev, r);
     }
     if dev.raw {
         tag(ui, Pos2::new(area.left() + 14.0, area.bottom() - 34.0), "RAW: edited from the camera's raw data");
+    }
+}
+
+/// Click something that should be neutral grey or white and the white balance follows.
+fn wb_pick(ui: &mut Ui, dev: &mut Dev, r: Rect) {
+    let resp = ui.interact(r, ui.scope_id().with("wb-pick"), Sense::click());
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        dev.pick_wb = false;
+        return;
+    }
+    if resp.hovered() {
+        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Crosshair);
+        if let Some(q) = resp.hover_pos() {
+            tag(ui, Pos2::new(r.left() + 10.0, r.bottom() - 34.0), "Click something that should be grey or white");
+            ui.painter().circle_stroke(q, 9.0, Stroke::new(3.0, Color32::from_black_alpha(130)));
+            ui.painter().circle_stroke(q, 9.0, Stroke::new(1.4, Color32::WHITE));
+        }
+    }
+    if resp.clicked()
+        && let Some(q) = resp.interact_pointer_pos()
+        && let Some(src) = &dev.geo_small
+        && let Some((t, ti)) = develop::white_balance_at(src, (q.x - r.left()) / r.width(), (q.y - r.top()) / r.height())
+    {
+        dev.edit.temp = t;
+        dev.edit.tint = ti;
+        dev.pick_wb = false;
     }
 }
 
@@ -367,6 +395,9 @@ pub(crate) fn pane_title(ui: &mut Ui, text: &str) {
 pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
     let Some(dev) = s.dev.as_mut() else { return };
     let dev: &mut Dev = dev;
+    if dev.crop_mode || dev.local_mode || dev.pane != Pane::Edit || dev.tab != 0 {
+        dev.pick_wb = false;
+    }
     if dev.crop_mode {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -471,7 +502,7 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
         ui.add_space(2.0);
     });
     let tab = dev.tab;
-    let Dev { edit: e, sample, band, curve_ch, .. } = dev;
+    let Dev { edit: e, sample, band, curve_ch, pick_wb, .. } = dev;
     let d = Edit::default();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -480,6 +511,13 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
                 if head(ui, "Light", e.exposure != 0.0 || e.contrast != 0.0 || e.highlights != 0.0 || e.shadows != 0.0 || e.whites != 0.0 || e.blacks != 0.0) {
                     (e.exposure, e.contrast, e.highlights, e.shadows, e.whites, e.blacks) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 }
+                if ui.add_enabled(sample.is_some(), egui::Button::new(format!("{}  Auto tone", icons::MAGIC_WAND))).on_hover_text("Sets a clean starting point for the light from this picture").clicked()
+                    && let Some(img) = sample
+                {
+                    let [ex, co, hi, sh, wh, bl] = develop::auto_tone(img);
+                    (e.exposure, e.contrast, e.highlights, e.shadows, e.whites, e.blacks) = (ex, co, hi, sh, wh, bl);
+                }
+                ui.add_space(4.0);
                 slider(ui, "Exposure", &mut e.exposure, -4.0..=4.0, 0.01, 2);
                 slider(ui, "Contrast", &mut e.contrast, -100.0..=100.0, 1.0, 0);
                 slider(ui, "Highlights", &mut e.highlights, -100.0..=100.0, 1.0, 0);
@@ -489,11 +527,17 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
                 if head(ui, "White balance", e.temp != 0.0 || e.tint != 0.0) {
                     (e.temp, e.tint) = (0.0, 0.0);
                 }
-                if ui.add_enabled(sample.is_some(), egui::Button::new("Auto white balance")).on_hover_text("Makes the average color neutral").clicked()
-                    && let Some(img) = sample
-                {
-                    (e.temp, e.tint) = develop::auto_white_balance(img);
-                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui.add_enabled(sample.is_some(), egui::Button::new("Auto white balance")).on_hover_text("Makes the average color neutral").clicked()
+                        && let Some(img) = sample
+                    {
+                        (e.temp, e.tint) = develop::auto_white_balance(img);
+                    }
+                    if tool_toggle(ui, *pick_wb, icons::EYEDROPPER, "Pick a neutral spot on the picture").clicked() {
+                        *pick_wb = !*pick_wb;
+                    }
+                });
                 ui.add_space(4.0);
                 slider_grad(ui, "Temperature", &mut e.temp, -100.0..=100.0, 1.0, 0, [Color32::from_rgb(0x6C, 0x9B, 0xE0), Color32::from_gray(150), Color32::from_rgb(0xE7, 0xB5, 0x65)]);
                 slider_grad(ui, "Tint", &mut e.tint, -100.0..=100.0, 1.0, 0, [Color32::from_rgb(0x69, 0xB9, 0x7F), Color32::from_gray(150), Color32::from_rgb(0xD8, 0x7B, 0xBB)]);
@@ -665,7 +709,7 @@ fn grading(ui: &mut Ui, e: &mut Edit) {
     }
 }
 
-fn hue_rgb(h: f32) -> (u8, u8, u8) {
+pub(crate) fn hue_rgb(h: f32) -> (u8, u8, u8) {
     let h = h.rem_euclid(360.0) / 60.0;
     let x = 1.0 - (h % 2.0 - 1.0).abs();
     let (r, g, b) = match h as u32 {
@@ -1088,6 +1132,24 @@ mod snapshots {
         img.save(dir.join(format!("{name}.png"))).unwrap();
     }
 
+    /// Gives the render worker time to answer.
+    fn settle(ctx: &egui::Context, s: &mut Studio, r: &mut crate::snapshot::Raster) {
+        let start = s.dev.as_ref().unwrap().mask_gen;
+        for i in 0..800 {
+            if i > 5 && s.dev.as_ref().unwrap().mask_gen > start + 1 && s.dev.as_ref().unwrap().mask_src.is_some() {
+                break;
+            }
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                if let Some(d) = s.dev.as_mut() {
+                    d.pump(ui.ctx());
+                }
+            });
+            r.take_textures(&mut out.textures_delta);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    }
+
     #[test]
     fn snapshot_develop_screens() {
         let Some(dir) = std::env::var_os("GLINT_SNAPSHOT_DIR").map(std::path::PathBuf::from) else { return };
@@ -1166,5 +1228,21 @@ mod snapshots {
         d.edit.locals[0].adj.exposure = 0.6;
         d.local.sel = Some(0);
         shot(&ctx, &mut s, &mut r, "09-masks", &dir);
+        let d = s.dev.as_mut().unwrap();
+        d.edit.locals.clear();
+        d.edit.crop = None;
+        d.edit.angle = 0.0;
+        let mut sky = glint_core::local::Local::new(glint_core::local::Shape::Sky { sensitivity: 0.5, feather: 0.2 }, "Sky 1");
+        sky.adj.exposure = -0.8;
+        sky.adj.temp = -20.0;
+        d.edit.locals.push(sky);
+        d.local.sel = Some(0);
+        d.local.show_mask = true;
+        settle(&ctx, &mut s, &mut r);
+        shot(&ctx, &mut s, &mut r, "10-sky", &dir);
+        let d = s.dev.as_mut().unwrap();
+        d.edit.locals[0] = glint_core::local::Local::new(glint_core::local::Shape::Color { hue: 210.0, range: 30.0, sat_min: 0.25, feather: 0.4 }, "Color range 1");
+        settle(&ctx, &mut s, &mut r);
+        shot(&ctx, &mut s, &mut r, "11-color", &dir);
     }
 }

@@ -15,6 +15,8 @@ pub enum Tool {
     Brush,
     /// Clicking adds spots.
     Spot,
+    /// Clicking the picture picks the color for a color-range mask.
+    Pick,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -40,7 +42,7 @@ pub struct LocalState {
     pub spot_size: f32,
     pub spot_heal: bool,
     pub show_mask: bool,
-    mask_tex: Option<(Local, f32, egui::TextureHandle)>,
+    mask_tex: Option<(Local, f32, u64, egui::TextureHandle)>,
 }
 
 impl Default for LocalState {
@@ -82,10 +84,13 @@ pub fn overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
         && let Some(i) = st.sel
         && let Some(l) = dev.edit.locals.get(i)
     {
-        let stale = st.mask_tex.as_ref().is_none_or(|(old, a, _)| old != l || (*a - aspect).abs() > 1e-3);
+        let stale = st.mask_tex.as_ref().is_none_or(|(old, a, g, _)| old != l || (*a - aspect).abs() > 1e-3 || *g != dev.mask_gen);
         if stale {
             let (w, h) = if aspect >= 1.0 { (256usize, (256.0 / aspect).round().max(1.0) as usize) } else { ((256.0 * aspect).round().max(1.0) as usize, 256) };
-            let wt = Weights::new(&l.shape, w as u32, h as u32);
+            let wt = match (&dev.mask_src, l.shape.from_picture()) {
+                (Some(src), true) => Weights::for_picture(&l.shape, src),
+                _ => Weights::new(&l.shape, w as u32, h as u32),
+            };
             let mut px = Vec::with_capacity(w * h);
             for y in 0..h {
                 for x in 0..w {
@@ -97,9 +102,9 @@ pub fn overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
                 }
             }
             let tex = ui.ctx().load_texture("local-mask", egui::ColorImage::new([w, h], px), egui::TextureOptions::LINEAR);
-            st.mask_tex = Some((l.clone(), aspect, tex));
+            st.mask_tex = Some((l.clone(), aspect, dev.mask_gen, tex));
         }
-        if let Some((_, _, tex)) = &st.mask_tex {
+        if let Some((_, _, _, tex)) = &st.mask_tex {
             ui.painter().image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
     }
@@ -160,7 +165,7 @@ pub fn overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
                 handles.push((Grab::RadX, ctr + Vec2::new(cos, sin) * rr[0] * long_px));
                 handles.push((Grab::RadY, ctr + Vec2::new(-sin, cos) * rr[1] * long_px));
             }
-            Shape::Brush { .. } => {}
+            _ => {}
         }
     }
     for (g, pos) in &handles {
@@ -247,6 +252,19 @@ pub fn overlay(ui: &mut Ui, dev: &mut Dev, r: Rect) {
         }
     }
     if resp.clicked()
+        && st.tool == Tool::Pick
+        && let Some(pos) = resp.interact_pointer_pos()
+        && let Some(i) = st.sel
+        && let Some(src) = &dev.mask_src
+    {
+        let n = to_norm(r, pos);
+        let (hue, sat) = glint_core::select::pick_hue(src, n[0], n[1]);
+        if let Some(Local { shape: Shape::Color { hue: hh, sat_min, .. }, .. }) = dev.edit.locals.get_mut(i) {
+            *hh = hue;
+            *sat_min = (sat * 0.5).clamp(0.08, 0.6);
+        }
+        st.tool = Tool::Move;
+    } else if resp.clicked()
         && let Some(pos) = resp.interact_pointer_pos()
     {
         if painting {
@@ -331,14 +349,28 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
         if ui.button(format!("{}  Radial", icons::CIRCLE_DASHED)).on_hover_text("An oval, inside or outside").clicked() {
             add = Some(Shape::Radial { c: [0.5, 0.5], r: [0.28, 0.2], angle: 0.0, feather: 0.5 });
         }
+        if ui.button(format!("{}  Sky", icons::CLOUD)).on_hover_text("Finds the sky for you").clicked() {
+            add = Some(Shape::Sky { sensitivity: 0.5, feather: 0.2 });
+        }
+        if ui.button(format!("{}  Subject", icons::USER_FOCUS)).on_hover_text("Finds the main thing in the picture").clicked() {
+            add = Some(Shape::Subject { sensitivity: 0.5, feather: 0.2 });
+        }
+        if ui.button(format!("{}  Brightness", icons::SUN_HORIZON)).on_hover_text("Everything between two brightness levels").clicked() {
+            add = Some(Shape::Luminance { lo: 0.0, hi: 0.35, feather: 0.4 });
+        }
+        if ui.button(format!("{}  Color", icons::EYEDROPPER)).on_hover_text("Everything near one color").clicked() {
+            add = Some(Shape::Color { hue: 210.0, range: 30.0, sat_min: 0.25, feather: 0.4 });
+        }
     });
     if let Some(shape) = add {
         let kind = Local::new(shape.clone(), "").kind();
         let name = new_name(&dev.edit.locals, kind);
         let is_brush = matches!(shape, Shape::Brush { .. });
+        let from_picture = shape.from_picture();
         dev.edit.locals.push(Local::new(shape, &name));
         dev.local.sel = Some(dev.edit.locals.len() - 1);
         dev.local.tool = if is_brush { Tool::Brush } else { Tool::Move };
+        dev.local.show_mask |= from_picture;
         dev.local.sel_spot = None;
     }
 
@@ -411,6 +443,43 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
                 if !strokes.is_empty() && ui.small_button("Clear the paint").clicked() {
                     strokes.clear();
                 }
+            }
+            Shape::Sky { sensitivity, feather } => {
+                small_header(ui, "Sky");
+                value_slider(ui, "Reach", sensitivity, 0.0..=1.0, 100.0, "");
+                value_slider(ui, "Feather", feather, 0.0..=1.0, 100.0, "");
+                ui.label(RichText::new("Found from the picture. Raise Reach if some sky is missing, lower it if the mask spills.").small().color(p.muted));
+            }
+            Shape::Subject { sensitivity, feather } => {
+                small_header(ui, "Subject");
+                value_slider(ui, "Reach", sensitivity, 0.0..=1.0, 100.0, "");
+                value_slider(ui, "Feather", feather, 0.0..=1.0, 100.0, "");
+                ui.label(RichText::new("Picks what stands out from the edges of the picture. Use Invert for the background.").small().color(p.muted));
+            }
+            Shape::Luminance { lo, hi, feather } => {
+                small_header(ui, "Brightness range");
+                value_slider(ui, "From", lo, 0.0..=1.0, 100.0, "");
+                value_slider(ui, "To", hi, 0.0..=1.0, 100.0, "");
+                value_slider(ui, "Feather", feather, 0.0..=1.0, 100.0, "");
+                if *lo > *hi {
+                    std::mem::swap(lo, hi);
+                }
+            }
+            Shape::Color { hue, range, sat_min, feather } => {
+                small_header(ui, "Color range");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 9.0, { let (r, g, b) = crate::develop_ui::hue_rgb(*hue); Color32::from_rgb(r, g, b) });
+                    let on = dev.local.tool == Tool::Pick;
+                    if kit::pill_small(ui, on, &format!("{}  Pick from the picture", icons::EYEDROPPER)).clicked() {
+                        dev.local.tool = if on { Tool::Move } else { Tool::Pick };
+                    }
+                });
+                crate::develop_ui::slider_plain(ui, "Hue", hue, 0.0..=360.0, 1.0, 0);
+                value_slider(ui, "Range", range, 1.0..=90.0, 1.0, "");
+                value_slider(ui, "Color amount", sat_min, 0.0..=1.0, 100.0, "");
+                value_slider(ui, "Feather", feather, 0.0..=1.0, 100.0, "");
             }
             Shape::Linear { .. } => {
                 ui.label(RichText::new("Drag the two dots. Full effect at the first line, none at the second.").small().color(p.muted));

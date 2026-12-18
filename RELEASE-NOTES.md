@@ -1,4 +1,21 @@
-# Glint 0.9.2
+# Glint 0.10.0
+
+Masks that find their own area, plus two quick helpers.
+
+- **New masks** in Local edits: Sky, Subject, Brightness range and Color range. Sky finds smooth
+  sky (blue, cloud, haze, sunset) joined to the top of the picture and stops at roof lines, wires
+  and poles. Subject picks what stands out from the edges of the picture. Brightness picks
+  everything between two levels. Color picks everything near a hue, and you can click the picture
+  to choose it. Each has Invert and Show mask like the others, and none of them need a
+  download: they work from the picture itself. They are best-effort picks, not artificial
+  intelligence, so check Show mask and adjust Reach.
+- **Auto tone** (Light tab) sets exposure, contrast, highlights, shadows, whites and blacks from
+  the picture as a starting point.
+- **White balance eyedropper** next to Auto white balance: click something that should be grey or
+  white.
+- Pasting a Sky, Subject or range mask onto another photo works, since they find their area again.
+
+## Glint 0.9.2
 
 The Assistant now knows about clarity, tone-curve contrast and color grading. It can suggest, for
 example, teal shadows and warm highlights, or a little more punch from an S-curve, and you still

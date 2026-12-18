@@ -600,13 +600,109 @@ pub fn auto_white_balance(img: &RgbaImage) -> (f32, f32) {
     if n < 50.0 || r <= 0.0 || g <= 0.0 || b <= 0.0 {
         return (0.0, 0.0);
     }
-    // The gains that bring red and blue to green, in stops, then the temp and tint that make them
-    // (see Plan::new: red moves 0.55 t + 0.43 tint, blue -0.55 t + 0.43 tint).
+    wb_from_linear(r, g, b)
+}
+
+/// The gains that bring red and blue to green, in stops, then the temp and tint that make them
+/// (see Plan::new: red moves 0.55 t + 0.43 tint, blue -0.55 t + 0.43 tint).
+fn wb_from_linear(r: f64, g: f64, b: f64) -> (f32, f32) {
     let gr = (g / r).log2() as f32;
     let gb = (g / b).log2() as f32;
     let t = (gr - gb) / 1.1;
     let ti = (gr + gb) / 0.86;
     ((t * 100.0).clamp(-100.0, 100.0).round(), (ti * 100.0).clamp(-100.0, 100.0).round())
+}
+
+/// Temperature and tint that turn the spot at (x, y) (fractions of the picture) neutral grey, for
+/// clicking something that should be white or grey. `img` must be the picture before any white
+/// balance change.
+pub fn white_balance_at(img: &RgbaImage, x: f32, y: f32) -> Option<(f32, f32)> {
+    let lin = to_linear_lut();
+    let (w, h) = img.dimensions();
+    let (px, py) = (((x * w as f32) as i32).clamp(0, w as i32 - 1), ((y * h as f32) as i32).clamp(0, h as i32 - 1));
+    let (mut r, mut g, mut b, mut n) = (0f64, 0f64, 0f64, 0f64);
+    for dy in -3i32..=3 {
+        for dx in -3i32..=3 {
+            let p = img.get_pixel((px + dx).clamp(0, w as i32 - 1) as u32, (py + dy).clamp(0, h as i32 - 1) as u32).0;
+            if p[3] == 0 {
+                continue;
+            }
+            r += lin[p[0] as usize] as f64;
+            g += lin[p[1] as usize] as f64;
+            b += lin[p[2] as usize] as f64;
+            n += 1.0;
+        }
+    }
+    if n < 5.0 || r <= 1e-6 || g <= 1e-6 || b <= 1e-6 {
+        return None;
+    }
+    let (t0, ti0) = wb_from_linear(r, g, b);
+    // The sliders are not perfectly linear in grey balance, so check the result on the spot's own
+    // color and nudge it until it is neutral.
+    let to8 = |v: f64| (v.powf(1.0 / 2.2).clamp(0.0, 1.0) * 255.0) as u8;
+    let patch = RgbaImage::from_pixel(4, 4, Rgba([to8(r / n), to8(g / n), to8(b / n), 255]));
+    let (mut t, mut ti) = (t0, ti0);
+    for _ in 0..3 {
+        let o = color(&patch, &Edit { temp: t, tint: ti, ..Edit::default() }).get_pixel(0, 0).0;
+        let (lr, lg, lb) = (lin[o[0] as usize] as f64, lin[o[1] as usize] as f64, lin[o[2] as usize] as f64);
+        if lr <= 1e-6 || lg <= 1e-6 || lb <= 1e-6 {
+            break;
+        }
+        let (dt, dti) = wb_from_linear(lr, lg, lb);
+        if dt.abs() < 1.0 && dti.abs() < 1.0 {
+            break;
+        }
+        t = (t + dt).clamp(-100.0, 100.0);
+        ti = (ti + dti).clamp(-100.0, 100.0);
+    }
+    Some((t, ti))
+}
+
+/// A reasonable starting point for the light: exposure, contrast, highlights, shadows, whites and
+/// blacks worked out from the picture's own brightness spread. Not a finished look, just a clean
+/// base to adjust.
+pub fn auto_tone(img: &RgbaImage) -> [f32; 6] {
+    let mut e = Edit::default();
+    let step = (img.width() as usize * img.height() as usize / 40_000).max(1);
+    let small = if step > 1 {
+        let k = 1.0 / (step as f32).sqrt();
+        image::imageops::resize(img, ((img.width() as f32 * k) as u32).max(1), ((img.height() as f32 * k) as u32).max(1), image::imageops::FilterType::Triangle)
+    } else {
+        img.clone()
+    };
+    let spread = |o: &RgbaImage| -> (f32, f32, f32) {
+        let mut l: Vec<f32> = o.as_raw().chunks_exact(4).filter(|p| p[3] > 0).map(|p| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0).collect();
+        if l.is_empty() {
+            return (0.45, 0.02, 0.98);
+        }
+        l.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let at = |q: f32| l[((l.len() - 1) as f32 * q) as usize];
+        (at(0.5), at(0.01), at(0.99))
+    };
+    for _ in 0..4 {
+        let (m, _, _) = spread(&color(&small, &e));
+        let want = 0.42f32;
+        if (m / want).ln().abs() < 0.04 {
+            break;
+        }
+        e.exposure = (e.exposure + (want / m.max(0.01)).log2().clamp(-1.5, 1.5) * 0.9).clamp(-3.0, 3.0);
+    }
+    let (_, lo, hi) = spread(&color(&small, &e));
+    if hi > 0.96 {
+        e.highlights = -(((hi - 0.96) / 0.04) * 55.0).min(70.0);
+    }
+    if lo < 0.04 {
+        e.shadows = (((0.04 - lo) / 0.04) * 45.0).min(60.0);
+    }
+    let (_, lo, hi) = spread(&color(&small, &e));
+    if hi < 0.93 {
+        e.whites = ((0.95 - hi) * 200.0).clamp(0.0, 30.0);
+    }
+    if lo > 0.05 {
+        e.blacks = -((lo - 0.03) * 300.0).clamp(0.0, 25.0);
+    }
+    e.contrast = 8.0;
+    [e.exposure, e.contrast, e.highlights, e.shadows, e.whites, e.blacks].map(|v| (v * 100.0).round() / 100.0)
 }
 
 // ---- geometry ----------------------------------------------------------------------------------
@@ -847,18 +943,34 @@ pub fn sample(img: &RgbaImage, x: f32, y: f32) -> [u8; 4] {
 
 /// Everything: turn, straighten, crop, spot removal, the look, then local adjustments.
 pub fn render(src: &RgbaImage, e: &Edit) -> RgbaImage {
+    render_with_pre(src, e, false).0
+}
+
+/// Like `render`, and also hands back a small copy of the picture as it was just before the local
+/// masks were applied, which is what masks that find their own area look at.
+pub fn render_with_pre(src: &RgbaImage, e: &Edit, want_pre: bool) -> (RgbaImage, Option<RgbaImage>) {
     if e.is_default() {
-        return src.clone();
+        return (src.clone(), want_pre.then(|| small_copy(src)));
     }
     let mut g = geometry(src, e, true);
     if !e.spots.is_empty() {
         local::apply_spots(&mut g, &e.spots);
     }
     let mut out = color(&g, e);
+    let pre = (want_pre && !e.locals.is_empty()).then(|| small_copy(&out));
     if !e.locals.is_empty() {
         local::apply_locals(&mut out, &e.locals);
     }
-    out
+    (out, pre)
+}
+
+pub fn small_copy(img: &RgbaImage) -> RgbaImage {
+    let long = img.width().max(img.height());
+    if long <= 512 {
+        return img.clone();
+    }
+    let k = 512.0 / long as f32;
+    image::imageops::resize(img, ((img.width() as f32 * k).round() as u32).max(1), ((img.height() as f32 * k).round() as u32).max(1), image::imageops::FilterType::Triangle)
 }
 
 /// A starting look for a freshly developed RAW picture, which comes out dark and flat: brightens
@@ -1177,5 +1289,32 @@ mod timing {
         assert_eq!(a.describe_change(&Edit { contrast: -10.0, bw: true, ..Default::default() }), "Contrast -10, Black and white");
         assert!(a.describe_change(&Edit { contrast: 1.0, tint: 2.0, saturation: 3.0, clarity: 4.0, ..Default::default() }).contains("and 2 more"));
         assert_eq!(a.describe_change(&a), "No change");
+    }
+
+    #[test]
+    fn white_balance_at_neutralizes_a_warm_grey() {
+        let warm = RgbaImage::from_pixel(40, 40, Rgba([150, 128, 108, 255]));
+        let (t, ti) = white_balance_at(&warm, 0.5, 0.5).unwrap();
+        assert!(t < -15.0, "should cool: {t}");
+        let fixed = color(&warm, &Edit { temp: t, tint: ti, ..Edit::default() });
+        let p = fixed.get_pixel(20, 20).0;
+        assert!((p[0] as i32 - p[2] as i32).abs() < 8 && (p[1] as i32 - p[2] as i32).abs() < 8, "{p:?}");
+        // A cast beyond the slider is corrected as far as it goes.
+        let extreme = RgbaImage::from_pixel(40, 40, Rgba([200, 128, 60, 255]));
+        assert_eq!(white_balance_at(&extreme, 0.5, 0.5).unwrap().0, -100.0);
+    }
+
+    #[test]
+    fn auto_tone_lifts_dark_and_tames_bright() {
+        let ramp = |lo: f32, hi: f32| RgbaImage::from_fn(200, 100, |x, _| {
+            let v = ((lo + (hi - lo) * x as f32 / 199.0) * 255.0) as u8;
+            Rgba([v, v, v, 255])
+        });
+        let dark = auto_tone(&ramp(0.0, 0.35));
+        assert!(dark[0] > 0.4, "dark picture gets brighter: {dark:?}");
+        let bright = auto_tone(&ramp(0.55, 1.0));
+        assert!(bright[0] < -0.2, "bright picture gets darker: {bright:?}");
+        let ok = auto_tone(&ramp(0.03, 0.95));
+        assert!(ok[0].abs() < 0.7, "an even picture barely moves: {ok:?}");
     }
 }

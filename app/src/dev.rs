@@ -39,6 +39,10 @@ pub struct Output {
     pub after: egui::ColorImage,
     pub before: Option<egui::ColorImage>,
     pub hist: [[u32; 64]; 4],
+    /// Small copy of the picture before local masks, for masks that find their own area.
+    pub mask_src: Option<image::RgbaImage>,
+    /// Small copy of the turned and cropped picture with no look applied, sent when the shape changes.
+    pub geo_small: Option<image::RgbaImage>,
     /// Size of the turned picture (what crop fractions refer to).
     pub canvas: (u32, u32),
 }
@@ -78,6 +82,12 @@ pub struct Dev {
     pub after: Option<egui::TextureHandle>,
     pub before: Option<egui::TextureHandle>,
     pub hist: Option<[[u32; 64]; 4]>,
+    pub mask_src: Option<image::RgbaImage>,
+    pub geo_small: Option<image::RgbaImage>,
+    /// Picking a neutral spot for white balance: the next click on the picture sets it.
+    pub pick_wb: bool,
+    /// Counts new pictures for `mask_src`, so a preview knows when to redraw.
+    pub mask_gen: u64,
     pub canvas: (u32, u32),
     pub failed: bool,
     pub compare: Compare,
@@ -118,16 +128,18 @@ impl Dev {
             let _ = out_tx.send(Msg::Sample(image::DynamicImage::ImageRgba8(proxy.clone()).thumbnail(480, 480).to_rgba8()));
             let canvas_of = |e: &Edit| develop::turned_size(proxy.width(), proxy.height(), e);
             let mut before_key: Option<(Edit, bool)> = None;
+            let mut geo_key: Option<(Edit, bool)> = None;
             while let Ok(mut req) = req_rx.recv() {
                 while let Ok(newer) = req_rx.try_recv() {
                     req = newer;
                 }
                 let base = if req.fast { &half } else { &proxy };
                 let after = if req.crop_mode {
-                    develop::color(&develop::geometry(base, &req.edit, false), &Edit { crop: None, ..req.edit.clone() })
+                    (develop::color(&develop::geometry(base, &req.edit, false), &Edit { crop: None, ..req.edit.clone() }), None)
                 } else {
-                    develop::render(base, &req.edit)
+                    develop::render_with_pre(base, &req.edit, true)
                 };
+                let (after, mask_src) = after;
                 let hist = develop::histogram(&after);
                 let mut before = None;
                 if req.want_before && !req.fast {
@@ -137,7 +149,15 @@ impl Dev {
                         before_key = Some(key);
                     }
                 }
-                let out = Output { serial: req.serial, after: to_color(&after), before, hist, canvas: canvas_of(&req.edit) };
+                let mut geo_small = None;
+                if !req.fast {
+                    let key = (req.edit.geometry_only(), req.crop_mode);
+                    if geo_key.as_ref() != Some(&key) {
+                        geo_small = Some(develop::small_copy(&develop::geometry(&proxy, &req.edit, !req.crop_mode)));
+                        geo_key = Some(key);
+                    }
+                }
+                let out = Output { serial: req.serial, after: to_color(&after), before, hist, mask_src, geo_small, canvas: canvas_of(&req.edit) };
                 if out_tx.send(Msg::Ready(Box::new(out))).is_err() {
                     return;
                 }
@@ -160,6 +180,10 @@ impl Dev {
             after: None,
             before: None,
             hist: None,
+            mask_src: None,
+            geo_small: None,
+            pick_wb: false,
+            mask_gen: 0,
             canvas: (photo.shown_size().0.max(1), photo.shown_size().1.max(1)),
             failed: false,
             compare: Compare::Off,
@@ -193,6 +217,11 @@ impl Dev {
             if o.serial == self.serial {
                 self.after = Some(ctx.load_texture(format!("dev-after-{}", self.id), o.after, egui::TextureOptions::LINEAR));
                 self.hist = Some(o.hist);
+                self.mask_src = o.mask_src;
+                if o.geo_small.is_some() {
+                    self.geo_small = o.geo_small;
+                }
+                self.mask_gen += 1;
             }
             if let Some(b) = o.before {
                 self.before = Some(ctx.load_texture(format!("dev-before-{}", self.id), b, egui::TextureOptions::LINEAR));
