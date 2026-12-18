@@ -280,7 +280,7 @@ pub fn encode(img: &RgbaImage, format: Format, quality: u8, path: &Path) -> Resu
 fn stem_of(p: &Photo, s: &ExportSettings) -> String {
     let stem = Path::new(&p.name).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "photo".into());
     let suffix: String = s.suffix.chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).collect();
-    format!("{stem}{suffix}")
+    format!("{stem}{suffix}{}", if p.copy_of.is_some() { " copy" } else { "" })
 }
 
 /// Makes one finished file. Returns where it went.

@@ -37,6 +37,8 @@ pub struct Photo {
     pub batch: i64,
     /// The saved edit, if the photo has one.
     pub edit: Option<crate::develop::Edit>,
+    /// For a virtual copy: the photo it is another version of. Same file, its own edit and marks.
+    pub copy_of: Option<i64>,
 }
 
 impl Photo {
@@ -102,7 +104,7 @@ pub struct Catalog {
     db: Connection,
 }
 
-const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,(SELECT json FROM edits WHERE photo_id=photos.id)";
+const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,(SELECT json FROM edits WHERE photo_id=photos.id),copy_of";
 
 fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
     let lat: Option<f64> = r.get(17)?;
@@ -132,6 +134,7 @@ fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
         raw: r.get::<_, i64>(22)? != 0,
         batch: r.get(23)?,
         edit: r.get::<_, Option<String>>(24)?.and_then(|j| serde_json::from_str(&j).ok()),
+        copy_of: r.get(25)?,
     })
 }
 
@@ -140,7 +143,16 @@ impl Catalog {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        Self::setup(Connection::open(path)?)
+        let db = Connection::open(path)?;
+        // The first time an older catalog is opened by a version with virtual copies, keep a
+        // copy of it as it was.
+        let old = db.query_row("SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name='copy_of'", [], |r| r.get::<_, i64>(0)).map(|n| n == 0).unwrap_or(false)
+            && db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='photos'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
+        if old {
+            let _ = db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+            let _ = std::fs::copy(path, path.with_extension("db-before-copies"));
+        }
+        Self::setup(db)
     }
 
     pub fn open_memory() -> rusqlite::Result<Self> {
@@ -153,14 +165,15 @@ impl Catalog {
         db.execute_batch(
             "PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS photos(
-               id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
+               id INTEGER PRIMARY KEY, path TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
                size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0, taken INTEGER NOT NULL DEFAULT 0,
                width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
                camera TEXT NOT NULL DEFAULT '', lens TEXT NOT NULL DEFAULT '', iso INTEGER NOT NULL DEFAULT 0,
                aperture REAL NOT NULL DEFAULT 0, shutter TEXT NOT NULL DEFAULT '', focal REAL NOT NULL DEFAULT 0,
                orientation INTEGER NOT NULL DEFAULT 1, gps_lat REAL, gps_lon REAL,
                rating INTEGER NOT NULL DEFAULT 0, flag INTEGER NOT NULL DEFAULT 0, label INTEGER NOT NULL DEFAULT 0,
-               raw INTEGER NOT NULL DEFAULT 0, batch INTEGER NOT NULL DEFAULT 0);
+               raw INTEGER NOT NULL DEFAULT 0, batch INTEGER NOT NULL DEFAULT 0,
+               copy_of INTEGER REFERENCES photos(id) ON DELETE CASCADE);
              CREATE INDEX IF NOT EXISTS photos_taken ON photos(taken);
              CREATE INDEX IF NOT EXISTS photos_folder ON photos(folder);
              CREATE TABLE IF NOT EXISTS edits(
@@ -176,7 +189,47 @@ impl Catalog {
                photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
                PRIMARY KEY(album_id, photo_id));",
         )?;
-        Ok(Self { db })
+        let cat = Self { db };
+        cat.migrate()?;
+        Ok(cat)
+    }
+
+    /// Catalogs from before virtual copies had a file path that could appear only once. Rebuilds
+    /// the photo table so a file can have copies, keeping everything that hangs off it.
+    fn migrate(&self) -> rusqlite::Result<()> {
+        let has_copy_col: bool = self.db.query_row("SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name='copy_of'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(true);
+        if !has_copy_col {
+            self.db.execute_batch("PRAGMA foreign_keys=OFF; BEGIN;")?;
+            let r = self.db.execute_batch(
+                "CREATE TABLE photos_new(
+                   id INTEGER PRIMARY KEY, path TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
+                   size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0, taken INTEGER NOT NULL DEFAULT 0,
+                   width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
+                   camera TEXT NOT NULL DEFAULT '', lens TEXT NOT NULL DEFAULT '', iso INTEGER NOT NULL DEFAULT 0,
+                   aperture REAL NOT NULL DEFAULT 0, shutter TEXT NOT NULL DEFAULT '', focal REAL NOT NULL DEFAULT 0,
+                   orientation INTEGER NOT NULL DEFAULT 1, gps_lat REAL, gps_lon REAL,
+                   rating INTEGER NOT NULL DEFAULT 0, flag INTEGER NOT NULL DEFAULT 0, label INTEGER NOT NULL DEFAULT 0,
+                   raw INTEGER NOT NULL DEFAULT 0, batch INTEGER NOT NULL DEFAULT 0,
+                   copy_of INTEGER REFERENCES photos(id) ON DELETE CASCADE);
+                 INSERT INTO photos_new(id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch)
+                   SELECT id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch FROM photos;
+                 DROP TABLE photos;
+                 ALTER TABLE photos_new RENAME TO photos;
+                 CREATE INDEX IF NOT EXISTS photos_taken ON photos(taken);
+                 CREATE INDEX IF NOT EXISTS photos_folder ON photos(folder);",
+            );
+            match r {
+                Ok(()) => self.db.execute_batch("COMMIT;")?,
+                Err(e) => {
+                    let _ = self.db.execute_batch("ROLLBACK;");
+                    let _ = self.db.execute_batch("PRAGMA foreign_keys=ON;");
+                    return Err(e);
+                }
+            }
+            self.db.execute_batch("PRAGMA foreign_keys=ON;")?;
+        }
+        // A file is in the catalog once; its virtual copies share the path.
+        self.db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS photos_path ON photos(path) WHERE copy_of IS NULL;")
     }
 
     pub fn begin(&self) -> rusqlite::Result<()> {
@@ -192,7 +245,7 @@ impl Catalog {
     }
 
     pub fn has_path(&self, path: &str) -> bool {
-        self.db.query_row("SELECT 1 FROM photos WHERE path=?1", [path], |_| Ok(())).is_ok()
+        self.db.query_row("SELECT 1 FROM photos WHERE path=?1 AND copy_of IS NULL", [path], |_| Ok(())).is_ok()
     }
 
     /// Adds a photo. Returns its id, or None when the path was already in the catalog.
@@ -206,6 +259,34 @@ impl Catalog {
             ],
         )?;
         Ok((n > 0).then(|| self.db.last_insert_rowid()))
+    }
+
+    /// Makes a virtual copy: another entry for the same file with its own copy of the edit,
+    /// rating, flag and label. Copying a copy makes another copy of the original. Returns the
+    /// new id.
+    pub fn make_copy(&self, id: i64) -> Option<i64> {
+        let from = self.photo(id)?;
+        let master = from.copy_of.unwrap_or(from.id);
+        self.db
+            .execute(
+                "INSERT INTO photos(path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,copy_of)
+                 SELECT path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,?2 FROM photos WHERE id=?1",
+                params![id, master],
+            )
+            .ok()?;
+        let new = self.db.last_insert_rowid();
+        if let Some(e) = &from.edit {
+            self.set_edit(&[new], e);
+        }
+        for (_, name, _, e) in self.snapshots(id).into_iter().rev() {
+            self.add_snapshot(new, &name, &e);
+        }
+        Some(new)
+    }
+
+    /// How many virtual copies a photo has (zero for a copy itself).
+    pub fn copies_of(&self, id: i64) -> i64 {
+        self.db.query_row("SELECT COUNT(*) FROM photos WHERE copy_of=?1", [id], |r| r.get(0)).unwrap_or(0)
     }
 
     pub fn photo(&self, id: i64) -> Option<Photo> {
@@ -426,6 +507,79 @@ mod tests {
         assert_eq!(c.snapshots(ids[0]).len(), 1);
         c.remove(&[ids[1]]);
         assert!(c.snapshots(ids[1]).is_empty());
+    }
+
+    #[test]
+    fn virtual_copies_share_the_file_but_not_the_edit_and_go_with_the_original() {
+        let c = sample();
+        let id = c.query(&Filter::default())[0].id;
+        let warm = crate::develop::Edit { temp: 30.0, ..Default::default() };
+        c.set_edit(&[id], &warm);
+        c.set_rating(&[id], 4);
+        c.add_snapshot(id, "Warm", &warm);
+        let n = c.count();
+        let copy = c.make_copy(id).unwrap();
+        assert_eq!(c.count(), n + 1);
+        let (a, b) = (c.photo(id).unwrap(), c.photo(copy).unwrap());
+        assert_eq!((a.path.as_str(), b.path.as_str()), (a.path.as_str(), a.path.as_str()));
+        assert_eq!((b.copy_of, b.rating, b.edit.clone()), (Some(id), 4, Some(warm.clone())));
+        assert_eq!(c.snapshots(copy).len(), 1, "snapshots come along");
+        // Own edit: changing the copy leaves the original alone.
+        c.set_edit(&[copy], &crate::develop::Edit { temp: -50.0, ..Default::default() });
+        assert_eq!(c.photo(id).unwrap().edit, Some(warm));
+        // A copy of a copy is another copy of the original.
+        let again = c.make_copy(copy).unwrap();
+        assert_eq!(c.photo(again).unwrap().copy_of, Some(id));
+        assert_eq!(c.copies_of(id), 2);
+        // Importing the same file again does not add it, and a copy does not block a real add.
+        assert_eq!(c.insert(&photo("a.jpg", "/p/trip", 5)).unwrap(), None);
+        assert!(c.has_path(&a.path));
+        // Taking the original out takes its copies too; taking a copy out leaves the original.
+        c.remove(&[again]);
+        assert!(c.photo(id).is_some() && c.photo(copy).is_some());
+        c.remove(&[id]);
+        assert!(c.photo(copy).is_none() && c.count() == n - 1);
+    }
+
+    #[test]
+    fn an_older_catalog_is_rebuilt_for_copies_without_losing_anything() {
+        let dir = std::env::temp_dir().join(format!("glint-test-{}-migrate", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("old.db");
+        {
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch(
+                "CREATE TABLE photos(
+                   id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
+                   size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL DEFAULT 0, taken INTEGER NOT NULL DEFAULT 0,
+                   width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0,
+                   camera TEXT NOT NULL DEFAULT '', lens TEXT NOT NULL DEFAULT '', iso INTEGER NOT NULL DEFAULT 0,
+                   aperture REAL NOT NULL DEFAULT 0, shutter TEXT NOT NULL DEFAULT '', focal REAL NOT NULL DEFAULT 0,
+                   orientation INTEGER NOT NULL DEFAULT 1, gps_lat REAL, gps_lon REAL,
+                   rating INTEGER NOT NULL DEFAULT 0, flag INTEGER NOT NULL DEFAULT 0, label INTEGER NOT NULL DEFAULT 0,
+                   raw INTEGER NOT NULL DEFAULT 0, batch INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE edits(photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE, json TEXT NOT NULL, updated INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE albums(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+                 CREATE TABLE album_photos(album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE, PRIMARY KEY(album_id, photo_id));
+                 INSERT INTO photos(id,path,folder,name,ext,rating) VALUES(7,'/p/x.jpg','/p','x.jpg','jpg',3);
+                 INSERT INTO edits(photo_id,json) VALUES(7,'{\"temp\":12.0}');
+                 INSERT INTO albums(id,name) VALUES(1,'Keep');
+                 INSERT INTO album_photos VALUES(1,7);",
+            )
+            .unwrap();
+        }
+        let c = Catalog::open(&file).unwrap();
+        let p = c.photo(7).unwrap();
+        assert_eq!((p.rating, p.copy_of, p.edit.map(|e| e.temp)), (3, None, Some(12.0)), "photo and its edit survive");
+        assert_eq!(c.albums()[0].2, 1, "album membership survives");
+        let copy = c.make_copy(7).unwrap();
+        assert_eq!(c.photo(copy).unwrap().path, "/p/x.jpg");
+        drop(c);
+        // Opening again does nothing more.
+        let c = Catalog::open(&file).unwrap();
+        assert_eq!(c.count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

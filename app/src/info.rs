@@ -45,11 +45,19 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         } else {
             ui.label(kit::display(&photo.name, 17.0));
         }
+        if photo.copy_of.is_some() {
+            ui.label(RichText::new(format!("{}  Virtual copy: the same file, with its own settings", icons::COPY_SIMPLE)).small().color(p.muted));
+        } else if s.catalog.copies_of(photo.id) > 0 {
+            ui.label(RichText::new(format!("{}  Has {}", icons::COPY_SIMPLE, widgets::plural(s.catalog.copies_of(photo.id) as usize, "virtual copy", "virtual copies"))).small().color(p.muted));
+        }
         ui.add_space(6.0);
         controls(ui, s, &photo);
         ui.add_space(8.0);
         kit::section_card(ui, "Details", |ui| details(ui, &photo));
         ui.add_space(6.0);
+        if ui.button(format!("{}  Make virtual copy", icons::COPY_SIMPLE)).on_hover_text("Another version of the same file with its own settings (Ctrl+')").clicked() {
+            s.actions.push(Action::MakeCopy);
+        }
         if ui.button(format!("{}  Show in folder", icons::FOLDER_OPEN)).clicked() {
             s.actions.push(Action::Reveal(photo.id));
         }

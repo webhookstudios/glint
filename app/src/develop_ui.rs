@@ -221,6 +221,9 @@ pub fn show_filmstrip(ui: &mut Ui, s: &mut Studio) {
             } else if resp.hovered() {
                 ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.5, p.muted), egui::StrokeKind::Inside);
             }
+            if photo.copy_of.is_some() {
+                ui.painter().text(Pos2::new(rect.left() + 4.0, rect.bottom() - 3.0), egui::Align2::LEFT_BOTTOM, icons::COPY_SIMPLE, egui::FontId::proportional(11.0), Color32::WHITE);
+            }
             if photo.edit.is_some() {
                 ui.painter().circle_filled(Pos2::new(rect.right() - 8.0, rect.top() + 8.0), 3.5, p.accent);
             }
@@ -1355,6 +1358,39 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| crate::export_ui::sync_window(ui.ctx(), &mut s));
         out.textures_delta.clear();
         assert!(matches!(s.dialog, Some(crate::state::Dialog::Sync { .. })));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_virtual_copy_is_edited_apart_from_its_original() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-vcopy", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        image::RgbImage::from_fn(200, 120, |x, y| image::Rgb([(x) as u8, (y) as u8, 90])).save(root.join("photos/a.png")).unwrap();
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        let id = s.photos[0].id;
+        s.store_edit(&[id], &Edit { exposure: 0.5, ..Default::default() });
+        s.select_only(id);
+        s.apply_action(&ctx, Action::MakeCopy);
+        assert_eq!(s.photos.len(), 2);
+        let copy = s.active.unwrap();
+        assert_ne!(copy, id);
+        assert_eq!(s.selected.len(), 1, "the new copy is the one selected");
+        assert_eq!(s.photo(copy).unwrap().copy_of, Some(id));
+        assert_eq!(s.photo(copy).unwrap().edit.as_ref().unwrap().exposure, 0.5);
+        s.store_edit(&[copy], &Edit { exposure: -1.0, ..Default::default() });
+        assert_eq!(s.photo(id).unwrap().edit.as_ref().unwrap().exposure, 0.5);
+        // Making a copy while developing keeps the current, unsaved look and stays on the photo.
+        s.apply_action(&ctx, Action::Develop(id));
+        s.dev.as_mut().unwrap().edit.exposure = 0.9;
+        s.apply_action(&ctx, Action::MakeCopy);
+        assert_eq!(s.viewer, Some(id));
+        assert_eq!(s.photos.len(), 3);
+        let newest = s.photos.iter().filter(|p| p.copy_of == Some(id) && p.id != copy).next().unwrap();
+        assert_eq!(newest.edit.as_ref().unwrap().exposure, 0.9);
         let _ = std::fs::remove_dir_all(&root);
     }
 

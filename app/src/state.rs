@@ -49,6 +49,8 @@ pub enum Action {
     PasteChosen,
     /// Open the window that syncs one photo's settings onto the others selected.
     OpenSync,
+    /// Make a virtual copy of each photo the keys act on.
+    MakeCopy,
     SyncChosen,
     ResetEdits,
     /// Open the Export window for the selected photos.
@@ -736,6 +738,23 @@ impl Studio {
             Action::CancelExport => {
                 if let Some(j) = &self.export {
                     j.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            Action::MakeCopy => {
+                self.save_dev(true);
+                let ids = self.targets();
+                let made: Vec<i64> = ids.iter().filter_map(|id| self.catalog.make_copy(*id)).collect();
+                if made.is_empty() {
+                    self.say("Select a photo to make a virtual copy of");
+                } else {
+                    self.refresh();
+                    if self.viewer.is_none() {
+                        self.selected = made.iter().copied().collect();
+                        self.active = made.last().copied();
+                        self.anchor = self.active;
+                        self.scroll_to = self.active;
+                    }
+                    self.say(if made.len() == 1 { "Made a virtual copy. It has its own settings; the file is shared".to_string() } else { format!("Made {} virtual copies", made.len()) });
                 }
             }
             Action::Rate(r) => self.edit(|c, ids| c.set_rating(ids, r)),

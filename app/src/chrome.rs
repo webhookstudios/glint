@@ -146,11 +146,15 @@ pub fn show_dialogs(ctx: &egui::Context, s: &mut Studio) {
             s.dialog = None;
         }
     }
+    let has_copies = s.confirm_remove.as_ref().is_some_and(|ids| ids.iter().any(|i| s.catalog.copies_of(*i) > 0));
     if let Some(ids) = &s.confirm_remove {
         let n = ids.len();
         egui::Window::new("Remove from Glint?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).default_width(380.0).frame(frame()).show(ctx, |ui| {
             ui.label(format!("Remove {} from your library?", plural(n, "photo", "photos")));
             ui.label(RichText::new("The files stay on your computer. Ratings and album places for them are forgotten.").small().color(p.muted));
+            if has_copies {
+                ui.label(RichText::new("Virtual copies of these photos go with them.").small().color(p.muted));
+            }
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if kit::suggested_button(ui, "Remove").clicked() {
@@ -186,6 +190,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Copy and paste settings", "Ctrl+Shift+C, Ctrl+Shift+V"),
         ("Choose what to paste", "Ctrl+Alt+V"),
         ("Sync settings onto the other selected photos", "Ctrl+Shift+S"),
+        ("Make a virtual copy", "Ctrl+'"),
         ("Show or hide details", "I"),
         ("Focus the search", "Ctrl+F"),
     ];

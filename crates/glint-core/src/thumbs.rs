@@ -71,7 +71,7 @@ const RAW_EDGE: u32 = 2600;
 /// A RAW photo developed from its real data, brightened to a normal starting look and kept at
 /// RAW_EDGE. This is the picture editing works on.
 fn raw_proxy(p: &Photo) -> Option<DynamicImage> {
-    let file = RAW_CACHE.get().map(|d| d.join(format!("{}-{}-v2.jpg", p.id, p.mtime)));
+    let file = RAW_CACHE.get().map(|d| d.join(format!("{}-{}-v2.jpg", p.copy_of.unwrap_or(p.id), p.mtime)));
     if let Some(f) = &file
         && let Ok(img) = image::open(f)
     {
@@ -86,7 +86,7 @@ fn raw_proxy(p: &Photo) -> Option<DynamicImage> {
             let _ = std::fs::create_dir_all(dir);
             // Older versions of this photo's picture are no longer wanted.
             if let Ok(rd) = std::fs::read_dir(dir) {
-                let prefix = format!("{}-", p.id);
+                let prefix = format!("{}-", p.copy_of.unwrap_or(p.id));
                 for e in rd.flatten() {
                     if e.file_name().to_string_lossy().starts_with(&prefix) {
                         let _ = std::fs::remove_file(e.path());

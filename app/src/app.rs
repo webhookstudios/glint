@@ -64,6 +64,9 @@ impl GlintApp {
             if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::ALT, Key::V)) {
                 acts.push(Action::OpenPaste);
             }
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Quote)) {
+                acts.push(Action::MakeCopy);
+            }
             if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::S)) {
                 acts.push(Action::OpenSync);
             }

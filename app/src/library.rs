@@ -373,6 +373,11 @@ fn cell_ui(ui: &mut Ui, s: &mut Studio, photo: &Photo, rect: Rect, mods: egui::M
     if photo.edit.is_some() {
         painter.text(Pos2::new(rect.right() - 34.0, rect.top() + 13.0), Align2::CENTER_CENTER, icons::SLIDERS_HORIZONTAL, FontId::proportional(14.0), p.accent);
     }
+    if photo.copy_of.is_some() {
+        let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.bottom() - 46.0), Vec2::new(22.0, 16.0));
+        painter.rect_filled(r, CornerRadius::same(5), Color32::from_black_alpha(140));
+        painter.text(r.center(), Align2::CENTER_CENTER, icons::COPY_SIMPLE, FontId::proportional(11.0), Color32::WHITE);
+    }
     if photo.raw {
         let r = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.bottom() - 46.0), Vec2::new(32.0, 16.0));
         painter.rect_filled(r, CornerRadius::same(5), Color32::from_black_alpha(140));
@@ -415,6 +420,10 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
     }
     if s.clip.is_some() && ui.button(format!("{}  Paste settings…", icons::CLIPBOARD_TEXT)).on_hover_text("Choose which settings to paste").clicked() {
         s.actions.push(Action::OpenPaste);
+        ui.close();
+    }
+    if ui.button(format!("{}  Make virtual copy", icons::COPY_SIMPLE)).on_hover_text("Another version of the same file with its own settings (Ctrl+')").clicked() {
+        s.actions.push(Action::MakeCopy);
         ui.close();
     }
     if n > 1 && ui.button(format!("{}  Sync settings…", icons::ARROWS_CLOCKWISE)).on_hover_text("Put this photo's settings on the other selected photos (Ctrl+Shift+S)").clicked() {

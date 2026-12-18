@@ -1,4 +1,17 @@
-# Glint 0.16.0
+# Glint 0.17.0
+
+- **Virtual copies.** Make another version of a photo without duplicating the file: right-click
+  and choose **Make virtual copy**, press Ctrl+' , or use the button in the details panel. The
+  copy starts with the same settings, rating, flag, label and snapshots, then goes its own way,
+  so you can try a black and white version or a different crop and keep both. A small copy mark
+  shows on the grid and in the strip below while developing.
+- Copies share the one file (and the one developed RAW picture), so they cost almost no space.
+  Exports of a copy get " copy" added to the name. Removing the original from Glint also removes
+  its copies; removing a copy leaves the original.
+- Older catalogs are upgraded the first time they are opened. A backup of the old catalog is kept
+  next to it as `catalog.db-before-copies`.
+
+## Glint 0.16.0
 
 - **Sync settings.** Select two or more photos and choose **Sync settings…** (right-click, or
   Ctrl+Shift+S). The photo you clicked last is the source; pick which groups of its settings go
