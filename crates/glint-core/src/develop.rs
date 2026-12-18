@@ -34,6 +34,11 @@ pub struct Edit {
     pub bw: bool,
     /// Per color band: hue, saturation, luminance.
     pub hsl: [[f32; 3]; 8],
+    /// Local contrast, -100 (soft) to 100 (punchy).
+    pub clarity: f32,
+    /// Tone curve points (x, y from 0 to 1, sorted by x) for all channels, red, green, blue. The
+    /// ends are fixed at the corners when not given. Empty means a straight line.
+    pub curves: [Vec<[f32; 2]>; 4],
     /// 0 to 100
     pub sharpen: f32,
     /// 0 to 100
@@ -68,6 +73,8 @@ impl Default for Edit {
             saturation: 0.0,
             bw: false,
             hsl: [[0.0; 3]; 8],
+            clarity: 0.0,
+            curves: Default::default(),
             sharpen: 0.0,
             noise: 0.0,
             vignette: 0.0,
@@ -247,6 +254,8 @@ struct Plan {
     bw: bool,
     hsl: Option<[[f32; 3]; 8]>,
     vig: f32,
+    /// Tone curves as 256-entry tables: all, red, green, blue. None when all are straight.
+    curves: Option<Box<[[f32; 256]; 4]>>,
 }
 
 impl Plan {
@@ -269,6 +278,7 @@ impl Plan {
             bw: e.bw,
             hsl: hsl_on.then_some(e.hsl),
             vig: e.vignette / 100.0,
+            curves: e.curves.iter().any(|c| !c.is_empty()).then(|| Box::new([curve_lut(&e.curves[0]), curve_lut(&e.curves[1]), curve_lut(&e.curves[2]), curve_lut(&e.curves[3])])),
         }
     }
 
@@ -286,6 +296,63 @@ impl Plan {
         }
         v
     }
+}
+
+/// A smooth curve through the points (monotone, so it never overshoots), as a 256-entry table.
+/// The corners (0,0) and (1,1) are used when the points do not start or end there.
+pub fn curve_lut(points: &[[f32; 2]]) -> [f32; 256] {
+    let mut pts: Vec<[f32; 2]> = points.iter().map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0)]).collect();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-4);
+    if pts.first().is_none_or(|p| p[0] > 1e-4) {
+        pts.insert(0, [0.0, 0.0]);
+    }
+    if pts.last().is_none_or(|p| p[0] < 1.0 - 1e-4) {
+        pts.push([1.0, 1.0]);
+    }
+    let n = pts.len();
+    let h: Vec<f32> = (0..n - 1).map(|i| pts[i + 1][0] - pts[i][0]).collect();
+    let d: Vec<f32> = (0..n - 1).map(|i| (pts[i + 1][1] - pts[i][1]) / h[i]).collect();
+    // Fritsch-Carlson tangents.
+    let mut m = vec![0f32; n];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for i in 1..n - 1 {
+        m[i] = if d[i - 1] * d[i] <= 0.0 { 0.0 } else { (d[i - 1] + d[i]) / 2.0 };
+    }
+    for i in 0..n - 1 {
+        if d[i].abs() < 1e-9 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+        } else {
+            let (a, b) = (m[i] / d[i], m[i + 1] / d[i]);
+            let r = a * a + b * b;
+            if r > 9.0 {
+                let t = 3.0 / r.sqrt();
+                m[i] = t * a * d[i];
+                m[i + 1] = t * b * d[i];
+            }
+        }
+    }
+    let mut out = [0f32; 256];
+    let mut seg = 0;
+    for (i, o) in out.iter_mut().enumerate() {
+        let x = i as f32 / 255.0;
+        while seg < n - 2 && x > pts[seg + 1][0] {
+            seg += 1;
+        }
+        let t = ((x - pts[seg][0]) / h[seg]).clamp(0.0, 1.0);
+        let (t2, t3) = (t * t, t * t * t);
+        *o = ((2.0 * t3 - 3.0 * t2 + 1.0) * pts[seg][1] + (t3 - 2.0 * t2 + t) * h[seg] * m[seg] + (-2.0 * t3 + 3.0 * t2) * pts[seg + 1][1] + (t3 - t2) * h[seg] * m[seg + 1]).clamp(0.0, 1.0);
+    }
+    out
+}
+
+#[inline]
+fn lut_at(t: &[f32; 256], v: f32) -> f32 {
+    let x = v.clamp(0.0, 1.0) * 255.0;
+    let i = (x as usize).min(254);
+    t[i] + (t[i + 1] - t[i]) * (x - i as f32)
 }
 
 #[inline]
@@ -306,6 +373,11 @@ fn pixel(plan: &Plan, lin: &[f32; 256], enc: &[f32; ENC_N + 1], px: [u8; 3], vig
         }
         for v in &mut c {
             *v = v.clamp(0.0, 1.0);
+        }
+    }
+    if let Some(t) = &plan.curves {
+        for (k, v) in c.iter_mut().enumerate() {
+            *v = lut_at(&t[k + 1], lut_at(&t[0], *v));
         }
     }
     if plan.bw {
@@ -476,6 +548,34 @@ fn blur(img: &RgbaImage, radius: f32) -> RgbaImage {
     out
 }
 
+/// Local contrast: the difference between each pixel and its wide surroundings is boosted (or
+/// reduced), mostly in the midtones. The surroundings come from a small copy, so it stays quick.
+fn clarity(img: &mut RgbaImage, amount: f32) {
+    let (w, h) = (img.width(), img.height());
+    let long = w.max(h);
+    let f = ((long as f32 / 1000.0).round() as u32).max(1);
+    let (sw, sh) = ((w / f).max(1), (h / f).max(1));
+    let small = image::imageops::resize(img, sw, sh, image::imageops::FilterType::Triangle);
+    let radius = (long as f32 / f as f32 * 0.02).max(2.0);
+    let soft = blur(&small, radius);
+    let k = amount / 100.0 * 1.0;
+    let (fx, fy) = (sw as f32 / w as f32, sh as f32 / h as f32);
+    let wu = w as usize;
+    img.par_chunks_mut(wu * 4).enumerate().for_each(|(y, row)| {
+        let sy = (y as f32 + 0.5) * fy - 0.5;
+        for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            let q = bilinear(&soft, (x as f32 + 0.5) * fx - 0.5, sy).0;
+            let l = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
+            let lb = (0.299 * q[0] as f32 + 0.587 * q[1] as f32 + 0.114 * q[2] as f32) / 255.0;
+            let mid = 1.0 - (2.0 * l - 1.0).powi(2) * 0.7;
+            let d = (l - lb) * k * mid * 255.0;
+            for v in &mut p[..3] {
+                *v = (*v as f32 + d).clamp(0.0, 255.0) as u8;
+            }
+        }
+    });
+}
+
 fn long_edge_scale(img: &RgbaImage) -> f32 {
     (img.width().max(img.height()) as f32 / 1800.0).clamp(0.4, 4.0)
 }
@@ -536,6 +636,9 @@ pub fn color(src: &RgbaImage, e: &Edit) -> RgbaImage {
     });
     if e.noise > 0.0 {
         denoise(&mut out, e.noise);
+    }
+    if e.clarity != 0.0 {
+        clarity(&mut out, e.clarity);
     }
     if e.sharpen > 0.0 {
         sharpen(&mut out, e.sharpen);
@@ -778,5 +881,50 @@ mod timing {
         t("sharpen", &|| {
             color(&src, &Edit { sharpen: 40.0, ..Default::default() });
         });
+    }
+
+    #[test]
+    fn a_curve_with_no_points_is_straight_and_points_bend_it_smoothly() {
+        let l = curve_lut(&[]);
+        assert!((0..256).all(|i| (l[i] - i as f32 / 255.0).abs() < 0.002));
+        let up = curve_lut(&[[0.5, 0.7]]);
+        assert!((up[128] - 0.7).abs() < 0.01 && up[0] == 0.0 && (up[255] - 1.0).abs() < 1e-4);
+        assert!((1..256).all(|i| up[i] >= up[i - 1]), "never goes backwards");
+        // A steep S shape must not overshoot.
+        let s = curve_lut(&[[0.25, 0.1], [0.75, 0.9]]);
+        assert!(s.iter().all(|v| (0.0..=1.0).contains(v)) && (1..256).all(|i| s[i] >= s[i - 1]));
+    }
+
+    #[test]
+    fn the_tone_curve_changes_pixels_and_a_channel_curve_tints() {
+        let src = RgbaImage::from_pixel(8, 8, Rgba([128, 128, 128, 255]));
+        let mut e = Edit::default();
+        e.curves[0] = vec![[0.5, 0.75]];
+        let lifted = render(&src, &e);
+        assert!(lifted.get_pixel(3, 3)[0] > 170);
+        let mut e = Edit::default();
+        e.curves[1] = vec![[0.5, 0.75]];
+        let red = render(&src, &e);
+        let px = red.get_pixel(3, 3);
+        assert!(px[0] > 170 && px[1] == 128 && px[2] == 128);
+        assert!(!Edit { curves: e.curves.clone(), ..Default::default() }.is_default());
+    }
+
+    #[test]
+    fn clarity_adds_local_contrast_softens_and_leaves_flat_areas_alone() {
+        let src = RgbaImage::from_fn(200, 200, |x, y| {
+            let v = if (x / 10 + y / 10) % 2 == 0 { 110 } else { 150 };
+            Rgba([v, v, v, 255])
+        });
+        let range = |img: &RgbaImage| {
+            let v: Vec<f32> = img.pixels().map(|p| p[0] as f32).collect();
+            let m = v.iter().sum::<f32>() / v.len() as f32;
+            (v.iter().map(|x| (x - m).powi(2)).sum::<f32>() / v.len() as f32 * 100.0) as i32
+        };
+        let up = render(&src, &Edit { clarity: 80.0, ..Default::default() });
+        let down = render(&src, &Edit { clarity: -80.0, ..Default::default() });
+        assert!(range(&up) > range(&src) && range(&down) < range(&src), "{} {} {}", range(&up), range(&src), range(&down));
+        let flat = RgbaImage::from_pixel(64, 64, Rgba([120, 120, 120, 255]));
+        assert_eq!(render(&flat, &Edit { clarity: 100.0, ..Default::default() }).get_pixel(30, 30)[0], 120);
     }
 }

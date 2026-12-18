@@ -1,3 +1,11 @@
+# Glint 0.7.0
+
+Tone curve and clarity. The Develop panel has a Tone curve section (all colors, or red, green and
+blue on their own): click to add a point, drag to move it, double-click to remove it. Clarity
+(in Detail) adds or softens local contrast. Fixed: Glint could be reported as "not responding"
+while a file window (import, export folder) was open; those windows no longer freeze it. Picking
+several photos to import now imports all of them.
+
 # Glint 0.6.0
 
 Assistant. Press Ctrl+J (or the sparkle button). Ask in plain words to pick the best photo of a

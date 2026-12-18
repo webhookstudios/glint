@@ -52,6 +52,14 @@ pub enum Action {
     Quit,
 }
 
+/// What a file dialog is open for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    ImportFolder,
+    ImportFiles,
+    ExportDir,
+}
+
 pub enum Dialog {
     About,
     Shortcuts,
@@ -122,6 +130,9 @@ pub struct Studio {
     pub clip: Option<Edit>,
     pub user_presets: Vec<(String, Edit)>,
     pub ai: crate::assistant_ui::Ai,
+    /// A file dialog open in its own thread, so the window keeps answering the system.
+    pub picker: Option<(Pick, Receiver<Vec<PathBuf>>)>,
+    queued_imports: Vec<PathBuf>,
 }
 
 impl Studio {
@@ -165,6 +176,8 @@ impl Studio {
             clip: None,
             user_presets: Vec::new(),
             ai: Default::default(),
+            picker: None,
+            queued_imports: Vec::new(),
         };
         s.user_presets = std::fs::read_to_string(s.paths.config.join("presets.json")).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         s.refresh();
@@ -314,6 +327,65 @@ impl Studio {
         self.import = Some(ImportJob { rx, cancel, progress: Progress::default(), name });
     }
 
+    /// Opens a file dialog without blocking the window: a blocked window is reported by the
+    /// desktop as "not responding".
+    pub fn pick(&mut self, ctx: &egui::Context, kind: Pick) {
+        if self.picker.is_some() {
+            return;
+        }
+        let start = match kind {
+            Pick::ExportDir => self.settings.export.dir.clone(),
+            _ => self.settings.last_import_dir.clone(),
+        };
+        let (tx, rx) = mpsc::channel();
+        let ctx2 = ctx.clone();
+        std::thread::spawn(move || {
+            let mut d = rfd::FileDialog::new();
+            if !start.is_empty() && std::path::Path::new(&start).is_dir() {
+                d = d.set_directory(&start);
+            }
+            let got = match kind {
+                Pick::ImportFolder => d.set_title("Choose a folder of photos").pick_folder().into_iter().collect(),
+                Pick::ImportFiles => d.set_title("Choose photos").add_filter("Photos", &glint_core::PICTURE_EXTS.iter().chain(glint_core::RAW_EXTS).copied().collect::<Vec<_>>()).pick_files().unwrap_or_default(),
+                Pick::ExportDir => d.set_title("Save exported photos to").pick_folder().into_iter().collect(),
+            };
+            let _ = tx.send(got);
+            ctx2.request_repaint();
+        });
+        self.picker = Some((kind, rx));
+    }
+
+    /// Takes the answer of a file dialog. Call once per frame.
+    pub fn poll_picker(&mut self, ctx: &egui::Context) {
+        self.start_next_import(ctx);
+        let Some((kind, rx)) = &self.picker else { return };
+        let kind = *kind;
+        let got = match rx.try_recv() {
+            Ok(g) => g,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => vec![],
+        };
+        self.picker = None;
+        match kind {
+            Pick::ImportFolder | Pick::ImportFiles => {
+                self.queued_imports.extend(got);
+                self.start_next_import(ctx);
+            }
+            Pick::ExportDir => {
+                if let Some(f) = got.into_iter().next() {
+                    self.settings.export.dir = f.to_string_lossy().into();
+                }
+            }
+        }
+    }
+
+    fn start_next_import(&mut self, ctx: &egui::Context) {
+        if self.import.is_none() && !self.queued_imports.is_empty() {
+            let p = self.queued_imports.remove(0);
+            self.start_import(ctx, p);
+        }
+    }
+
     /// Takes news from a running import. Call once per frame.
     pub fn poll_import(&mut self) {
         let Some(job) = &mut self.import else { return };
@@ -417,24 +489,8 @@ impl Studio {
 
     pub fn apply_action(&mut self, ctx: &egui::Context, a: Action) {
         match a {
-            Action::PickFolder => {
-                let mut d = rfd::FileDialog::new().set_title("Choose a folder of photos");
-                if !self.settings.last_import_dir.is_empty() {
-                    d = d.set_directory(&self.settings.last_import_dir);
-                }
-                if let Some(p) = d.pick_folder() {
-                    self.start_import(ctx, p);
-                }
-            }
-            Action::PickFiles => {
-                let mut d = rfd::FileDialog::new().set_title("Choose photos").add_filter("Photos", &glint_core::PICTURE_EXTS.iter().chain(glint_core::RAW_EXTS).copied().collect::<Vec<_>>());
-                if !self.settings.last_import_dir.is_empty() {
-                    d = d.set_directory(&self.settings.last_import_dir);
-                }
-                for p in d.pick_files().unwrap_or_default() {
-                    self.start_import(ctx, p);
-                }
-            }
+            Action::PickFolder => self.pick(ctx, Pick::ImportFolder),
+            Action::PickFiles => self.pick(ctx, Pick::ImportFiles),
             Action::Import(p) => self.start_import(ctx, p),
             Action::CancelImport => {
                 if let Some(j) = &self.import {

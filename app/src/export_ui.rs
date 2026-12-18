@@ -23,14 +23,8 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
             ui.label("Save to");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut s.settings.export.dir).desired_width(250.0));
-                if ui.button("Choose…").clicked() {
-                    let mut d = rfd::FileDialog::new().set_title("Save exported photos to");
-                    if !s.settings.export.dir.is_empty() {
-                        d = d.set_directory(&s.settings.export.dir);
-                    }
-                    if let Some(f) = d.pick_folder() {
-                        s.settings.export.dir = f.to_string_lossy().into();
-                    }
+                if ui.add_enabled(s.picker.is_none(), egui::Button::new("Choose…")).clicked() {
+                    s.pick(ctx, crate::state::Pick::ExportDir);
                 }
             });
             ui.end_row();

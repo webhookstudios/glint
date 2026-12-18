@@ -11,6 +11,10 @@ Edit stack per photo (SQLite), pipeline in glint-core/develop.rs, sliders, HSL m
 ## Phase 3: RAW and HEIC — done (0.3.0)
 craft-raw (MIT/Apache, reads the files) plus our own develop step (black level, white balance, demosaic, camera colour from DNG tags or LightCraft's camera tables) for RAW, heic-decoder (pure Rust, MIT/Apache) for HEIC. Browsing uses the embedded JPEG; Develop uses the developed RAW (cached at 2600 px in cache/raw). Tested on 203 CR2 files and iPhone HEICs. Not yet: per-camera color profiles/lens corrections, RAW white balance and highlight recovery beyond the Develop sliders, HEIC from non-iPhone cameras, HDR gain maps.
 
+## 2b (part): tone curve and clarity — done (0.7.0)
+
+Still open from 2b: history list, paste-chooser.
+
 ## Phase 6: Assistant — done (0.6.0)
 
 glint-core/assistant.rs (services, keys, tools, approval, Ollama pull) and app/assistant_ui.rs. Tools: list_photos, look_at_photos, propose_changes (rating, flag, label, album, edit). Not done: subject/sky masks, assistant-built local masks.

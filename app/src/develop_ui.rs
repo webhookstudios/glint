@@ -389,7 +389,9 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
             }
             slider(ui, "Luminance", &mut b[2], -100.0..=100.0, 1.0, 0);
         });
+        section(ui, "Tone curve", false, |ui| curve_editor(ui, e, &mut dev.curve_ch));
         section(ui, "Detail", false, |ui| {
+            slider(ui, "Clarity", &mut e.clarity, -100.0..=100.0, 1.0, 0);
             slider(ui, "Sharpening", &mut e.sharpen, 0.0..=100.0, 1.0, 0);
             slider(ui, "Noise reduction", &mut e.noise, 0.0..=100.0, 1.0, 0);
         });
@@ -399,6 +401,90 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
         ui.add_space(8.0);
         let p = kit::palette(ui.ctx());
         ui.label(RichText::new("Your original file is never changed. Edits are saved with the photo in Glint.").small().color(p.muted));
+    });
+}
+
+/// A tone curve: click to add a point, drag to move it, double-click or right-click to remove.
+fn curve_editor(ui: &mut Ui, e: &mut Edit, ch: &mut usize) {
+    let p = kit::palette(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (i, name) in ["RGB", "Red", "Green", "Blue"].iter().enumerate() {
+            let label = if !e.curves[i].is_empty() { format!("{name} •") } else { (*name).to_string() };
+            if kit::pill_small(ui, *ch == i, &label).clicked() {
+                *ch = i;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let side = (ui.available_width() - 8.0).clamp(120.0, 300.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+    let tint = [p.fg, Color32::from_rgb(0xE0, 0x52, 0x4A), Color32::from_rgb(0x5C, 0xB8, 0x5C), Color32::from_rgb(0x4A, 0x82, 0xE0)][(*ch).min(3)];
+    let pts = &mut e.curves[(*ch).min(3)];
+    let to_screen = |q: [f32; 2]| Pos2::new(rect.left() + q[0] * rect.width(), rect.bottom() - q[1] * rect.height());
+    let from_screen = |pos: Pos2| [((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0), ((rect.bottom() - pos.y) / rect.height()).clamp(0.0, 1.0)];
+    let drag_id = resp.id.with("drag");
+    let mut dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
+    let near = |pts: &Vec<[f32; 2]>, pos: Pos2| pts.iter().position(|q| to_screen(*q).distance(pos) < 11.0);
+    if let Some(pos) = resp.interact_pointer_pos() {
+        if resp.drag_started() || resp.clicked() {
+            dragging = match near(pts, pos) {
+                Some(i) => Some(i),
+                None if resp.drag_started() || resp.clicked_by(egui::PointerButton::Primary) => {
+                    pts.push(from_screen(pos));
+                    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                    near(pts, pos)
+                }
+                None => None,
+            };
+        }
+        if resp.double_clicked() || resp.secondary_clicked() {
+            if let Some(i) = near(pts, pos) {
+                pts.remove(i);
+                dragging = None;
+            }
+        } else if resp.dragged()
+            && let Some(i) = dragging.filter(|i| *i < pts.len())
+        {
+            let mut q = from_screen(pos);
+            let lo = if i > 0 { pts[i - 1][0] + 0.01 } else { 0.0 };
+            let hi = if i + 1 < pts.len() { pts[i + 1][0] - 0.01 } else { 1.0 };
+            q[0] = q[0].clamp(lo, hi.max(lo));
+            pts[i] = q;
+        }
+    }
+    if !resp.dragged() {
+        dragging = None;
+    }
+    ui.data_mut(|d| match dragging {
+        Some(i) => {
+            d.insert_temp(drag_id, i);
+        }
+        None => d.remove::<usize>(drag_id),
+    });
+    let paint = ui.painter_at(rect);
+    paint.rect_filled(rect, CornerRadius::same(6), p.view_bg);
+    for k in 1..4 {
+        let t = k as f32 / 4.0;
+        paint.line_segment([Pos2::new(rect.left() + t * rect.width(), rect.top()), Pos2::new(rect.left() + t * rect.width(), rect.bottom())], Stroke::new(1.0, p.line));
+        paint.line_segment([Pos2::new(rect.left(), rect.top() + t * rect.height()), Pos2::new(rect.right(), rect.top() + t * rect.height())], Stroke::new(1.0, p.line));
+    }
+    paint.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0, p.muted.gamma_multiply(0.5)));
+    let lut = develop::curve_lut(pts);
+    let line: Vec<Pos2> = (0..=64).map(|i| {
+        let x = i as f32 / 64.0;
+        to_screen([x, lut[(x * 255.0).round() as usize]])
+    }).collect();
+    paint.add(egui::Shape::line(line, Stroke::new(2.0, tint)));
+    for q in pts.iter() {
+        paint.circle_filled(to_screen(*q), 5.0, tint);
+        paint.circle_stroke(to_screen(*q), 5.0, Stroke::new(1.5, p.popover_bg));
+    }
+    resp.on_hover_text("Click to add a point, drag to move it, double-click to remove it");
+    ui.horizontal(|ui| {
+        if !e.curves[(*ch).min(3)].is_empty() && ui.small_button("Reset this curve").clicked() {
+            e.curves[(*ch).min(3)].clear();
+        }
     });
 }
 

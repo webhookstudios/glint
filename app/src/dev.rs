@@ -74,6 +74,8 @@ pub struct Dev {
     pub crop_mode: bool,
     pub aspect: Aspect,
     pub band: usize,
+    /// Tone curve channel being edited: 0 all, 1 red, 2 green, 3 blue.
+    pub curve_ch: usize,
     pub last_change: Instant,
     pub raw: bool,
     pub preset_name: String,
@@ -148,6 +150,7 @@ impl Dev {
             crop_mode: false,
             aspect: Aspect::Free,
             band: 0,
+            curve_ch: 0,
             last_change: Instant::now(),
             raw: photo.raw,
             preset_name: String::new(),

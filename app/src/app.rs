@@ -211,6 +211,7 @@ impl eframe::App for GlintApp {
         self.apply_theme(&ctx);
         self.studio.loader.pump(&ctx);
         self.studio.poll_import();
+        self.studio.poll_picker(&ctx);
         self.studio.poll_export();
         crate::assistant_ui::tick(&mut self.studio, &ctx);
         if self.studio.viewer.is_none() {
