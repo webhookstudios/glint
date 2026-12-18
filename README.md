@@ -26,7 +26,7 @@ color labels and albums, in a small catalog file.
 - Undo and redo, presets (six built in, save your own), copy and paste settings between photos
 - Edits are saved with the photo in Glint and shown in the grid; originals stay untouched
 
-- **Local edits** (press M, or the brush button): brush, linear gradient and radial gradient masks, each with its own
+- **Local edits** (press M, or the brush button): brush, linear, radial, sky, subject, brightness-range and color-range masks, each with its own
   exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance and saturation; invert, show the
   mask, switch off. **Spot removal** heals or clones round patches, with a movable source.
 
