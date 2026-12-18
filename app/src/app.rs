@@ -64,6 +64,18 @@ impl GlintApp {
             if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::ALT, Key::V)) {
                 acts.push(Action::OpenPaste);
             }
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::ALT | Modifiers::SHIFT, Key::Z)) {
+                acts.push(Action::RedoBatch);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::ALT, Key::Z)) {
+                acts.push(Action::UndoBatch);
+            }
+            if s.dev.is_none() {
+                if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::Z)) || i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Y)) {
+                    acts.push(Action::RedoBatch);
+                } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Z)) {
+                    acts.push(Action::UndoBatch);
+                }
+            }
             if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Quote)) {
                 acts.push(Action::MakeCopy);
             }

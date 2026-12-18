@@ -51,6 +51,9 @@ pub enum Action {
     OpenSync,
     /// Make a virtual copy of each photo the keys act on.
     MakeCopy,
+    /// Take back the last paste, sync, reset or applied Assistant change, or put it back.
+    UndoBatch,
+    RedoBatch,
     SyncChosen,
     ResetEdits,
     /// Open the Export window for the selected photos.
@@ -82,6 +85,14 @@ pub enum Dialog {
 pub struct Toast {
     pub text: String,
     pub until: Instant,
+    /// Show an Undo button for the last change to several photos.
+    pub undo: bool,
+}
+
+/// What a change to several photos' settings replaced, so it can be taken back.
+pub struct BatchStep {
+    pub label: String,
+    pub before: Vec<(i64, Edit)>,
 }
 
 enum ImportMsg {
@@ -140,6 +151,8 @@ pub struct Studio {
     pub export: Option<ExportJob>,
     pub sync: Option<SyncJob>,
     pub toast: Option<Toast>,
+    pub undo_steps: Vec<BatchStep>,
+    pub redo_steps: Vec<BatchStep>,
     pub dialog: Option<Dialog>,
     pub confirm_remove: Option<Vec<i64>>,
     pub new_album: Option<String>,
@@ -190,6 +203,8 @@ impl Studio {
             export: None,
             sync: None,
             toast: None,
+            undo_steps: Vec::new(),
+            redo_steps: Vec::new(),
             dialog: None,
             confirm_remove: None,
             new_album: None,
@@ -245,7 +260,40 @@ impl Studio {
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(4) });
+        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(4), undo: false });
+    }
+
+    /// Like `say`, with an Undo button that stays a little longer.
+    pub fn say_undoable(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast { text: text.into(), until: Instant::now() + Duration::from_secs(9), undo: true });
+    }
+
+    /// Notes what these photos' settings are now, before a change to them, so it can be undone.
+    pub fn remember(&mut self, label: &str, ids: &[i64]) {
+        let before: Vec<(i64, Edit)> = ids.iter().map(|id| (*id, self.current_edit(*id))).collect();
+        if before.is_empty() {
+            return;
+        }
+        self.undo_steps.push(BatchStep { label: label.to_string(), before });
+        if self.undo_steps.len() > 30 {
+            self.undo_steps.remove(0);
+        }
+        self.redo_steps.clear();
+    }
+
+    /// Sets photos' settings back to a step, and returns a step that undoes that.
+    fn restore(&mut self, step: BatchStep) -> BatchStep {
+        let now: Vec<(i64, Edit)> = step.before.iter().map(|(id, _)| (*id, self.current_edit(*id))).collect();
+        for (id, e) in &step.before {
+            self.store_edit(&[*id], e);
+            if let Some(d) = self.dev.as_mut()
+                && d.id == *id
+            {
+                d.edit = e.clone();
+                d.saved = e.clone();
+            }
+        }
+        BatchStep { label: step.label, before: now }
     }
 
     /// Reads the catalog again: the photos shown and the sidebar lists.
@@ -551,11 +599,12 @@ impl Studio {
     fn sync(&mut self, ctx: &egui::Context, from: i64, to: Vec<i64>, parts: glint_core::develop::PasteParts, even: bool) {
         let src = self.current_edit(from);
         if !even {
+            self.remember("Sync", &to);
             for id in &to {
                 let cur = self.current_edit(*id);
                 self.store_edit(&[*id], &cur.paste_parts(&src, &parts));
             }
-            self.say(format!("Synced settings onto {}", plural(to.len(), "photo", "photos")));
+            self.say_undoable(format!("Synced settings onto {}", plural(to.len(), "photo", "photos")));
             return;
         }
         let Some(src_photo) = self.photo(from).cloned() else { return };
@@ -595,10 +644,12 @@ impl Studio {
         let Some(results) = finished else { return };
         self.sync = None;
         let n = results.len();
+        let ids: Vec<i64> = results.iter().map(|(id, _)| *id).collect();
+        self.remember("Sync", &ids);
         for (id, e) in results {
             self.store_edit(&[id], &e);
         }
-        self.say(format!("Synced settings onto {} and matched their brightness", plural(n, "photo", "photos")));
+        self.say_undoable(format!("Synced settings onto {} and matched their brightness", plural(n, "photo", "photos")));
     }
 
     /// Puts the copied settings (the chosen groups) on the selected photos.
@@ -608,6 +659,7 @@ impl Studio {
             return;
         };
         let ids = self.targets();
+        self.remember("Paste", &ids);
         for id in &ids {
             let cur = self.photo(*id).and_then(|p| p.edit.clone()).unwrap_or_default();
             self.store_edit(&[*id], &cur.paste_parts(&clip, parts));
@@ -621,7 +673,7 @@ impl Studio {
             d.edit = d.edit.paste_parts(&clip, parts);
             d.saved = d.edit.clone();
         }
-        self.say(format!("Pasted settings on {}", plural(ids.len(), "photo", "photos")));
+        self.say_undoable(format!("Pasted settings on {}", plural(ids.len(), "photo", "photos")));
     }
 
     pub fn apply_action(&mut self, ctx: &egui::Context, a: Action) {
@@ -711,6 +763,7 @@ impl Studio {
             }
             Action::ResetEdits => {
                 let ids = self.targets();
+                self.remember("Reset", &ids);
                 self.store_edit(&ids, &Edit::default());
                 if let (Some(d), Some(v)) = (self.dev.as_mut(), self.viewer)
                     && ids.contains(&v)
@@ -718,7 +771,7 @@ impl Studio {
                     d.edit = Edit::default();
                     d.saved = Edit::default();
                 }
-                self.say(format!("Reset {}", plural(ids.len(), "photo", "photos")));
+                self.say_undoable(format!("Reset {}", plural(ids.len(), "photo", "photos")));
             }
             Action::OpenExport => {
                 let ids = self.targets();
@@ -740,6 +793,26 @@ impl Studio {
                     j.cancel.store(true, Ordering::Relaxed);
                 }
             }
+            Action::UndoBatch => match self.undo_steps.pop() {
+                Some(step) => {
+                    let n = step.before.len();
+                    let redo = self.restore(step);
+                    let text = format!("Undid {} on {}", redo.label.to_lowercase(), plural(n, "photo", "photos"));
+                    self.redo_steps.push(redo);
+                    self.say(text);
+                }
+                None => self.say("Nothing to undo"),
+            },
+            Action::RedoBatch => match self.redo_steps.pop() {
+                Some(step) => {
+                    let n = step.before.len();
+                    let undo = self.restore(step);
+                    let text = format!("Did {} again on {}", undo.label.to_lowercase(), plural(n, "photo", "photos"));
+                    self.undo_steps.push(undo);
+                    self.say(text);
+                }
+                None => self.say("Nothing to redo"),
+            },
             Action::MakeCopy => {
                 self.save_dev(true);
                 let ids = self.targets();

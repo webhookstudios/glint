@@ -1,4 +1,13 @@
-# Glint 0.17.0
+# Glint 0.18.0
+
+- **Undo for changes to several photos.** Paste, Sync, Reset and Assistant changes can now be
+  taken back. A message with an **Undo** button appears after each one (it stays for a few
+  seconds), and **Ctrl+Z** in the library or **Ctrl+Alt+Z** anywhere undoes the last one;
+  **Ctrl+Shift+Z** or **Ctrl+Alt+Shift+Z** puts it back. Each photo returns to exactly what it
+  had, including photos that had no settings at all. The last 30 changes are kept while Glint is open.
+- While editing one photo, Ctrl+Z still steps through that photo's own changes as before.
+
+## Glint 0.17.0
 
 - **Virtual copies.** Make another version of a photo without duplicating the file: right-click
   and choose **Make virtual copy**, press Ctrl+' , or use the button in the details panel. The

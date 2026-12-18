@@ -180,6 +180,8 @@ fn decide(s: &mut Studio, idx: usize, apply: bool) {
     }
     if apply {
         let (edits, n) = assistant::apply_proposal(&s.catalog, &s.photos, &p);
+        let ids: Vec<i64> = edits.iter().map(|(id, _)| *id).collect();
+        s.remember("Assistant change", &ids);
         for (id, e) in &edits {
             s.store_edit(&[*id], e);
             if let Some(d) = s.dev.as_mut()

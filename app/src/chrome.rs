@@ -191,6 +191,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Choose what to paste", "Ctrl+Alt+V"),
         ("Sync settings onto the other selected photos", "Ctrl+Shift+S"),
         ("Make a virtual copy", "Ctrl+'"),
+        ("Undo or redo a paste, sync or reset on several photos", "Ctrl+Alt+Z, Ctrl+Alt+Shift+Z"),
         ("Show or hide details", "I"),
         ("Focus the search", "Ctrl+F"),
     ];
@@ -210,10 +211,15 @@ pub fn toast(ctx: &egui::Context, s: &mut Studio) {
     let Some(t) = &s.toast else { return };
     ctx.request_repaint_after(t.until.saturating_duration_since(Instant::now()));
     let p = kit::palette(ctx);
-    let text = t.text.clone();
+    let (text, undo) = (t.text.clone(), t.undo && !s.undo_steps.is_empty());
     egui::Area::new(egui::Id::unique("glint-toast")).anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -44.0)).show(ctx, |ui| {
         egui::Frame::new().fill(p.popover_bg).stroke(Stroke::new(1.0, p.accent)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
-            ui.label(RichText::new(text).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text).strong());
+                if undo && ui.button("Undo").clicked() {
+                    s.actions.push(Action::UndoBatch);
+                }
+            });
         });
     });
 }

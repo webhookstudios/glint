@@ -1394,6 +1394,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn paste_sync_and_reset_on_several_photos_can_be_undone_and_redone() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-batchundo", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for n in ["a", "b", "c"] {
+            image::RgbImage::from_fn(100, 60, |x, y| image::Rgb([x as u8, y as u8, 80])).save(root.join(format!("photos/{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        let ids: Vec<i64> = s.photos.iter().map(|p| p.id).collect();
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let exp = |s: &Studio, id: i64| s.catalog.photo(id).unwrap().edit.map(|e| e.exposure);
+        s.apply_action(&ctx, Action::UndoBatch);
+        assert!(s.undo_steps.is_empty());
+
+        // Paste onto b and c, where c already had its own look.
+        s.store_edit(&[a], &Edit { exposure: 1.0, ..Default::default() });
+        s.store_edit(&[c], &Edit { exposure: -0.5, ..Default::default() });
+        s.select_only(a);
+        s.apply_action(&ctx, Action::CopyEdit);
+        s.selected = [b, c].into_iter().collect();
+        s.active = Some(b);
+        s.apply_action(&ctx, Action::PasteEdit);
+        assert_eq!((exp(&s, b), exp(&s, c)), (Some(1.0), Some(1.0)));
+        assert!(s.toast.as_ref().is_some_and(|t| t.undo));
+        s.apply_action(&ctx, Action::UndoBatch);
+        assert_eq!((exp(&s, b), exp(&s, c)), (None, Some(-0.5)), "back to what they were");
+        s.apply_action(&ctx, Action::RedoBatch);
+        assert_eq!((exp(&s, b), exp(&s, c)), (Some(1.0), Some(1.0)));
+        s.apply_action(&ctx, Action::UndoBatch);
+
+        // Reset, then undo.
+        s.apply_action(&ctx, Action::ResetEdits);
+        assert_eq!((exp(&s, b), exp(&s, c)), (None, None));
+        s.apply_action(&ctx, Action::UndoBatch);
+        assert_eq!(exp(&s, c), Some(-0.5));
+
+        // Sync from a (clicked last) onto the others, then undo; a new change drops the redo list.
+        s.selected = [a, b, c].into_iter().collect();
+        s.active = Some(a);
+        s.apply_action(&ctx, Action::OpenSync);
+        s.settings.sync_match = false;
+        s.apply_action(&ctx, Action::SyncChosen);
+        assert_eq!((exp(&s, a), exp(&s, b), exp(&s, c)), (Some(1.0), Some(1.0), Some(1.0)));
+        s.apply_action(&ctx, Action::UndoBatch);
+        assert_eq!((exp(&s, a), exp(&s, b), exp(&s, c)), (Some(1.0), None, Some(-0.5)));
+        assert_eq!(s.redo_steps.len(), 1);
+        s.apply_action(&ctx, Action::ResetEdits);
+        assert!(s.redo_steps.is_empty());
+
+        // Open photo: undo reaches into the editor too.
+        s.apply_action(&ctx, Action::Develop(c));
+        s.dev.as_mut().unwrap().edit.exposure = 0.2;
+        s.select_only(c);
+        s.apply_action(&ctx, Action::ResetEdits);
+        assert_eq!(s.dev.as_ref().unwrap().edit.exposure, 0.0);
+        s.apply_action(&ctx, Action::UndoBatch);
+        assert_eq!(s.dev.as_ref().unwrap().edit.exposure, 0.2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn frame_events(ctx: &egui::Context, s: &mut Studio, events: Vec<egui::Event>) -> Rect {
         let mut central = Rect::NOTHING;
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))), events, ..Default::default() };
