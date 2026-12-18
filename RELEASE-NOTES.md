@@ -1,4 +1,23 @@
-# Glint 0.10.0
+# Glint 0.11.0
+
+Much better RAW pictures, and easier moving around in Develop.
+
+- **RAW pictures look right.** RAW files are now developed with a gentle tone curve that keeps
+  detail in skies and bright areas instead of clipping them, lifts dark shots without a milky
+  haze, and keeps colors rich. Measured against the camera's own pictures on 24 RAW photos, the
+  overall difference dropped by about a quarter and highlights and shadows are much closer.
+  RAW photos you edited before will look a little different (they are redeveloped); your
+  slider settings are kept.
+- **Auto white balance is more careful.** It looks only at nearly grey parts of the picture, so a
+  blue sky or green hedge no longer pulls the result, and it leaves the picture alone when there
+  is nothing grey to judge by. The eyedropper now ignores spots that are blown out or nearly black.
+- **Type a value.** Double-click the number next to any slider, type, then press Enter.
+- **Zoom and move.** Scroll to zoom toward the pointer, drag to move, double-click (or press Z)
+  to jump between fitted and close up.
+- **Filmstrip.** A strip of pictures along the bottom of Develop lets you jump to another photo
+  without going back to the library. Edited photos have a small dot.
+
+## Glint 0.10.0
 
 Masks that find their own area, plus two quick helpers.
 

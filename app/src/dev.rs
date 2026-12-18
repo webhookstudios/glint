@@ -86,6 +86,11 @@ pub struct Dev {
     pub geo_small: Option<image::RgbaImage>,
     /// Picking a neutral spot for white balance: the next click on the picture sets it.
     pub pick_wb: bool,
+    /// How far the picture is zoomed in on screen (1 fits the window) and where it is moved to.
+    pub zoom: f32,
+    /// Set by the Z key; the canvas toggles the zoom on its next frame.
+    pub zoom_toggle: bool,
+    pub pan: egui::Vec2,
     /// Counts new pictures for `mask_src`, so a preview knows when to redraw.
     pub mask_gen: u64,
     pub canvas: (u32, u32),
@@ -183,6 +188,9 @@ impl Dev {
             mask_src: None,
             geo_small: None,
             pick_wb: false,
+            zoom: 1.0,
+            zoom_toggle: false,
+            pan: egui::Vec2::ZERO,
             mask_gen: 0,
             canvas: (photo.shown_size().0.max(1), photo.shown_size().1.max(1)),
             failed: false,

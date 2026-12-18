@@ -93,7 +93,12 @@ pub fn show_canvas(ui: &mut Ui, s: &mut Studio) {
         return;
     };
     let res = after.resolution_vec2();
-    let r = fit_rect(area.shrink(20.0), res.x, res.y);
+    let fit = fit_rect(area.shrink(20.0), res.x, res.y);
+    let plain_mode = !dev.crop_mode && !dev.local_mode && !dev.pick_wb && dev.compare != Compare::Split;
+    // Panning with the main button only when nothing else on the picture uses it.
+    let pan_resp = plain_mode.then(|| ui.interact(area, ui.scope_id().with("pan"), Sense::click_and_drag()));
+    view_input(ui, dev, area, fit, pan_resp.as_ref());
+    let r = zoomed_rect(fit, dev.zoom, dev.pan);
     let tint = Color32::WHITE;
     let compare = if dev.crop_mode { Compare::Off } else { dev.compare };
     match (compare, dev.before.clone()) {
@@ -128,6 +133,10 @@ pub fn show_canvas(ui: &mut Ui, s: &mut Studio) {
     } else if dev.pick_wb {
         wb_pick(ui, dev, r);
     }
+    if dev.zoom > 1.0 {
+        let pct = r.width() * ui.ctx().pixels_per_point() / res.x * 100.0;
+        tag(ui, Pos2::new(area.right() - 250.0, area.bottom() - 34.0), &format!("{pct:.0}%  ·  double-click or Z to fit"));
+    }
     if dev.raw {
         tag(ui, Pos2::new(area.left() + 14.0, area.bottom() - 34.0), "RAW: edited from the camera's raw data");
     }
@@ -156,6 +165,130 @@ fn wb_pick(ui: &mut Ui, dev: &mut Dev, r: Rect) {
         dev.edit.temp = t;
         dev.edit.tint = ti;
         dev.pick_wb = false;
+    }
+}
+
+/// A strip of small pictures along the bottom to hop to another photo without leaving Develop.
+pub fn show_filmstrip(ui: &mut Ui, s: &mut Studio) {
+    use std::collections::HashSet;
+    const CELL: f32 = 62.0;
+    const GAP: f32 = 6.0;
+    let p = kit::palette(ui.ctx());
+    let current = s.viewer;
+    let n = s.photos.len();
+    if n == 0 {
+        return;
+    }
+    let seen = egui::Id::new("filmstrip-last");
+    let moved = ui.data(|d| d.get_temp::<Option<i64>>(seen)) != Some(current);
+    ui.data_mut(|d| d.insert_temp(seen, current));
+    let mut visible: HashSet<i64> = HashSet::new();
+    let mut go: Option<i64> = None;
+    egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_source(egui::containers::scroll_area::ScrollSource::ALL).show_viewport(ui, |ui, viewport| {
+        let (full, _) = ui.allocate_exact_size(Vec2::new(n as f32 * (CELL + GAP), CELL + 4.0), Sense::hover());
+        if moved && let Some(i) = current.and_then(|c| s.index_of(c)) {
+            let x = full.left() + i as f32 * (CELL + GAP);
+            ui.scroll_to_rect(Rect::from_min_size(Pos2::new(x - 2.0 * (CELL + GAP), full.top()), Vec2::new(5.0 * (CELL + GAP), CELL)), Some(egui::Align::Center));
+        }
+        let from = ((viewport.min.x / (CELL + GAP)).floor() as usize).saturating_sub(1);
+        let to = (((viewport.max.x / (CELL + GAP)).ceil() as usize) + 1).min(n);
+        for idx in from..to {
+            let photo = s.photos[idx].clone();
+            visible.insert(photo.id);
+            let rect = Rect::from_min_size(Pos2::new(full.left() + idx as f32 * (CELL + GAP), full.top() + 2.0), Vec2::splat(CELL));
+            let resp = ui.interact(rect, ui.scope_id().with(("film", photo.id)), Sense::click());
+            let here = Some(photo.id) == current;
+            ui.painter().rect_filled(rect, CornerRadius::same(6), p.card_bg);
+            match s.loader.thumb(&photo) {
+                Some(Some(tex)) => {
+                    let ta = tex.resolution()[0] as f32 / tex.resolution()[1].max(1) as f32;
+                    let inner = rect.shrink(3.0);
+                    let size = if ta >= 1.0 { Vec2::new(inner.width(), inner.width() / ta) } else { Vec2::new(inner.height() * ta, inner.height()) };
+                    ui.painter().image(tex.id(), Rect::from_center_size(inner.center(), size), FULL_UV, if photo.flag < 0 { Color32::from_white_alpha(90) } else { Color32::WHITE });
+                }
+                _ => {}
+            }
+            if here {
+                ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(2.5, p.accent), egui::StrokeKind::Inside);
+            } else if resp.hovered() {
+                ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.5, p.muted), egui::StrokeKind::Inside);
+            }
+            if photo.edit.is_some() {
+                ui.painter().circle_filled(Pos2::new(rect.right() - 8.0, rect.top() + 8.0), 3.5, p.accent);
+            }
+            if resp.clicked() && !here {
+                go = Some(photo.id);
+            }
+            resp.on_hover_text(&photo.name);
+        }
+    });
+    s.loader.tidy(&visible, &HashSet::new());
+    if let Some(id) = go {
+        s.actions.push(Action::Develop(id));
+    }
+}
+
+/// The picture's place on screen when zoomed in (1.0 is the fitted size).
+fn zoomed_rect(fit: Rect, zoom: f32, pan: Vec2) -> Rect {
+    Rect::from_center_size(fit.center() + pan, fit.size() * zoom)
+}
+
+/// The pan that keeps the point `q` of the screen still while the zoom goes from `zoom` to `new`.
+fn pan_after_zoom(fit: Rect, zoom: f32, pan: Vec2, q: Pos2, new: f32) -> Vec2 {
+    let c0 = fit.center() + pan;
+    let c1 = q + (c0 - q) * (new / zoom);
+    c1 - fit.center()
+}
+
+/// Keeps a zoomed picture from being dragged out of sight.
+fn clamp_pan(area: Rect, fit: Rect, zoom: f32, pan: Vec2) -> Vec2 {
+    let half = fit.size() * zoom / 2.0;
+    let (mx, my) = ((half.x + area.width() / 2.0 - 80.0).max(0.0), (half.y + area.height() / 2.0 - 80.0).max(0.0));
+    Vec2::new(pan.x.clamp(-mx, mx), pan.y.clamp(-my, my))
+}
+
+/// Scroll to zoom toward the pointer, drag to move, double-click to jump between fitted and close up.
+fn view_input(ui: &mut Ui, dev: &mut Dev, area: Rect, fit: Rect, pan_resp: Option<&egui::Response>) {
+    let hover = ui.input(|i| i.pointer.hover_pos()).filter(|q| area.contains(*q));
+    let scroll = if hover.is_some() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+    if let (Some(q), true) = (hover, scroll != 0.0) {
+        let new = (dev.zoom * (scroll * 0.0025).exp()).clamp(1.0, 8.0);
+        dev.pan = pan_after_zoom(fit, dev.zoom, dev.pan, q, new);
+        dev.zoom = new;
+    }
+    if std::mem::take(&mut dev.zoom_toggle) {
+        toggle_zoom(dev, fit, hover.unwrap_or(area.center()));
+    }
+    if hover.is_some() && ui.input(|i| i.pointer.middle_down()) {
+        dev.pan += ui.input(|i| i.pointer.delta());
+    }
+    if let Some(pr) = pan_resp {
+        if pr.dragged() && dev.zoom > 1.0 {
+            dev.pan += pr.drag_delta();
+            ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grabbing);
+        } else if pr.hovered() && dev.zoom > 1.0 {
+            ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Grab);
+        }
+        if pr.double_clicked() {
+            toggle_zoom(dev, fit, pr.interact_pointer_pos().unwrap_or(area.center()));
+        }
+    }
+    if dev.zoom <= 1.001 {
+        dev.zoom = 1.0;
+        dev.pan = Vec2::ZERO;
+    } else {
+        dev.pan = clamp_pan(area, fit, dev.zoom, dev.pan);
+    }
+}
+
+/// Fitted to close up (about three times) at `q`, or back.
+pub fn toggle_zoom(dev: &mut Dev, fit: Rect, q: Pos2) {
+    if dev.zoom > 1.0 {
+        dev.zoom = 1.0;
+        dev.pan = Vec2::ZERO;
+    } else {
+        dev.pan = pan_after_zoom(fit, 1.0, dev.pan, q, 3.0);
+        dev.zoom = 3.0;
     }
 }
 
@@ -273,8 +406,20 @@ fn slider_grad(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>
 fn slider_with(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>, step: f64, decimals: usize, grad: Option<[Color32; 3]>, plain: bool) {
     let p = kit::palette(ui.ctx());
     let (lo, hi) = (*range.start(), *range.end());
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click_and_drag());
+    let id = ui.next_auto_id();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
     let (label_w, value_w) = (84.0, 40.0);
+    // The number on the right can be typed into (double-click it); everything else is the slider.
+    let value_rect = Rect::from_min_max(Pos2::new(rect.right() - value_w, rect.top()), rect.max);
+    let resp = ui.interact(Rect::from_min_max(rect.min, Pos2::new(value_rect.left(), rect.bottom())), id, Sense::click_and_drag());
+    let vresp = ui.interact(value_rect, id.with("value"), Sense::click());
+    let edit_id = id.with("typed");
+    let mut typed: Option<String> = ui.data(|d| d.get_temp::<String>(edit_id));
+    if vresp.double_clicked() && typed.is_none() {
+        typed = Some(if plain { format!("{:.*}", decimals, *v) } else { format!("{:.*}", decimals, *v) });
+        ui.data_mut(|d| d.insert_temp(edit_id, typed.clone().unwrap()));
+        ui.memory_mut(|m| m.request_focus(id.with("typed-field")));
+    }
     let track = Rect::from_min_max(Pos2::new(rect.left() + label_w, rect.center().y - 1.5), Pos2::new(rect.right() - value_w - 6.0, rect.center().y + 1.5));
     let hit = track.expand2(Vec2::new(6.0, 0.0));
     if let Some(pos) = resp.interact_pointer_pos()
@@ -316,11 +461,27 @@ fn slider_with(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>
     let hot = resp.hovered() || resp.dragged();
     paint.circle_filled(Pos2::new(at(*v), track.center().y), if hot { 6.5 } else { 5.5 }, p.header_bg);
     paint.circle_stroke(Pos2::new(at(*v), track.center().y), if hot { 6.5 } else { 5.5 }, Stroke::new(1.6, if changed { p.accent } else { p.muted }));
+    if let Some(mut buf) = typed {
+        let field = ui.put(value_rect.shrink2(Vec2::new(0.0, 2.0)), egui::TextEdit::singleline(&mut buf).id(id.with("typed-field")).font(FontId::proportional(12.0)).align(Align2::RIGHT_CENTER).desired_width(value_w));
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if esc {
+            ui.data_mut(|d| d.remove::<String>(edit_id));
+        } else if enter || field.lost_focus() {
+            if let Ok(n) = buf.trim().trim_start_matches('+').parse::<f32>() {
+                *v = n.clamp(lo, hi);
+            }
+            ui.data_mut(|d| d.remove::<String>(edit_id));
+        } else {
+            ui.data_mut(|d| d.insert_temp(edit_id, buf));
+        }
+        return;
+    }
     let text = if plain {
         format!("{:.*}", decimals, *v)
     } else if !changed { format!("{:.*}", decimals, 0.0) } else { format!("{:+.*}", decimals, *v) };
     paint.text(Pos2::new(rect.right(), rect.center().y), Align2::RIGHT_CENTER, text, FontId::proportional(12.0), if changed { p.accent } else { p.muted });
-    resp.on_hover_text("Drag to change. Double-click to reset.");
+    resp.on_hover_text("Drag to change. Double-click to reset. Double-click the number to type one.");
 }
 
 /// A bold section title with a Reset link when something in it was changed. True when Reset was
@@ -1105,6 +1266,39 @@ mod tests {
 }
 
 #[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer_still() {
+        let fit = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(800.0, 600.0));
+        let q = Pos2::new(250.0, 120.0);
+        // The spot of the picture under q, as a fraction of the picture, before and after.
+        let before = zoomed_rect(fit, 1.0, Vec2::ZERO);
+        let frac = ((q.x - before.left()) / before.width(), (q.y - before.top()) / before.height());
+        let pan = pan_after_zoom(fit, 1.0, Vec2::ZERO, q, 3.0);
+        let after = zoomed_rect(fit, 3.0, pan);
+        let (ax, ay) = (after.left() + frac.0 * after.width(), after.top() + frac.1 * after.height());
+        assert!((ax - q.x).abs() < 0.01 && (ay - q.y).abs() < 0.01, "{ax},{ay} vs {q:?}");
+        // Zooming again from there still holds the point.
+        let pan2 = pan_after_zoom(fit, 3.0, pan, q, 5.0);
+        let again = zoomed_rect(fit, 5.0, pan2);
+        let (bx, by) = (again.left() + frac.0 * again.width(), again.top() + frac.1 * again.height());
+        assert!((bx - q.x).abs() < 0.01 && (by - q.y).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_zoomed_picture_cannot_be_dragged_away() {
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0));
+        let fit = Rect::from_center_size(area.center(), Vec2::new(900.0, 600.0));
+        let p = clamp_pan(area, fit, 2.0, Vec2::new(99999.0, -99999.0));
+        let r = zoomed_rect(fit, 2.0, p);
+        assert!(r.left() < area.right() - 70.0 && r.bottom() > area.top() + 70.0, "{r:?}");
+        assert_eq!(clamp_pan(area, fit, 1.0, Vec2::ZERO), Vec2::ZERO);
+    }
+}
+
+#[cfg(test)]
 mod snapshots {
     use super::*;
     use glint_core::settings::Paths;
@@ -1123,6 +1317,7 @@ mod snapshots {
                 egui::Panel::top("header").exact_size(44.0).frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(12, 6)).stroke(Stroke::new(1.0, p.line))).show(ui, |ui| show_bar(ui, s));
                 egui::Panel::left("dev_rail").exact_size(46.0).frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(4, 6)).stroke(Stroke::new(1.0, p.line))).show(ui, |ui| show_rail(ui, s));
                 egui::Panel::left("develop").exact_size(272.0).frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::symmetric(12, 10)).stroke(Stroke::new(1.0, p.line))).show(ui, |ui| show_panel(ui, s));
+                egui::Panel::bottom("filmstrip").exact_size(82.0).frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(10, 6)).stroke(Stroke::new(1.0, p.line))).show(ui, |ui| show_filmstrip(ui, s));
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(p.view_bg)).show(ui, |ui| show_canvas(ui, s));
             });
             r.take_textures(&mut out.textures_delta);

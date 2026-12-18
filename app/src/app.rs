@@ -76,6 +76,9 @@ impl GlintApp {
                 } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Z)) {
                     d.undo();
                 }
+                if i.key_pressed(Key::Z) && !i.modifiers.any() {
+                    d.zoom_toggle = true;
+                }
                 if i.key_pressed(Key::Backslash) {
                     d.compare = if d.compare == crate::dev::Compare::Off { crate::dev::Compare::Before } else { crate::dev::Compare::Off };
                 }
@@ -237,6 +240,12 @@ impl eframe::App for GlintApp {
             .frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(12, 2)).stroke(Stroke::new(1.0, p.line)))
             .show(ui, |ui| chrome::show_status(ui, &mut self.studio));
         let developing = self.studio.dev.is_some();
+        if developing {
+            egui::Panel::bottom("filmstrip")
+                .exact_size(82.0)
+                .frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(10, 6)).stroke(Stroke::new(1.0, p.line)))
+                .show(ui, |ui| develop_ui::show_filmstrip(ui, &mut self.studio));
+        }
         if !developing {
             egui::Panel::left("sidebar")
                 .exact_size(236.0)
