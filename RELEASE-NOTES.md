@@ -1,4 +1,12 @@
-# Glint 0.12.0
+# Glint 0.12.1
+
+- **The Assistant can edit parts of a picture.** Ask for things like "a deeper blue sky", "brighten
+  the subject" or "lift just the shadows" and it proposes a Sky, Subject, Brightness or Color
+  mask with the change inside it. You see exactly what it will do (for example "only the sky:
+  exposure -0.6, saturation +25") and approve it as usual. Asking again replaces that mask
+  instead of stacking a second one.
+
+## Glint 0.12.0
 
 - **Exported JPEGs keep their details.** Camera, lens, exposure settings and date are written into
   the exported file (new "Details" choice in Export). Where it was taken is only copied if you
