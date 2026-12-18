@@ -53,6 +53,9 @@ pub struct Edit {
     pub crop: Option<[f32; 4]>,
     /// Degrees, -45 to 45; positive turns the picture clockwise.
     pub angle: f32,
+    /// Perspective: pull converging verticals (-100 to 100) and horizontals straight.
+    pub persp_v: f32,
+    pub persp_h: f32,
     /// Quarter turns clockwise, 0 to 3.
     pub rot90: u8,
     pub flip_h: bool,
@@ -87,6 +90,8 @@ impl Default for Edit {
             vignette: 0.0,
             crop: None,
             angle: 0.0,
+            persp_v: 0.0,
+            persp_h: 0.0,
             rot90: 0,
             flip_h: false,
             flip_v: false,
@@ -174,6 +179,8 @@ impl Edit {
         if p.geometry {
             e.crop = from.crop;
             e.angle = from.angle;
+            e.persp_v = from.persp_v;
+            e.persp_h = from.persp_h;
             e.rot90 = from.rot90;
             e.flip_h = from.flip_h;
             e.flip_v = from.flip_v;
@@ -188,12 +195,12 @@ impl Edit {
 
     /// A few words saying what differs between two edits, for the history list.
     pub fn describe_change(&self, to: &Edit) -> String {
-        let nums: [(&str, f32, f32, usize); 18] = [
+        let nums: [(&str, f32, f32, usize); 20] = [
             ("Exposure", self.exposure, to.exposure, 2), ("Contrast", self.contrast, to.contrast, 0), ("Highlights", self.highlights, to.highlights, 0),
             ("Shadows", self.shadows, to.shadows, 0), ("Whites", self.whites, to.whites, 0), ("Blacks", self.blacks, to.blacks, 0),
             ("Temperature", self.temp, to.temp, 0), ("Tint", self.tint, to.tint, 0), ("Vibrance", self.vibrance, to.vibrance, 0),
             ("Saturation", self.saturation, to.saturation, 0), ("Clarity", self.clarity, to.clarity, 0), ("Sharpening", self.sharpen, to.sharpen, 0),
-            ("Noise reduction", self.noise, to.noise, 0), ("Vignette", self.vignette, to.vignette, 0), ("Straighten", self.angle, to.angle, 1),
+            ("Noise reduction", self.noise, to.noise, 0), ("Vignette", self.vignette, to.vignette, 0), ("Straighten", self.angle, to.angle, 1), ("Vertical perspective", self.persp_v, to.persp_v, 0), ("Horizontal perspective", self.persp_h, to.persp_h, 0),
             ("Balance", self.grade_balance, to.grade_balance, 0), ("", 0.0, 0.0, 0), ("", 0.0, 0.0, 0),
         ];
         let mut parts: Vec<String> = nums.iter().filter(|n| !n.0.is_empty() && n.1 != n.2).map(|n| format!("{} {:+.*}", n.0, n.3, n.2)).collect();
@@ -230,7 +237,7 @@ impl Edit {
     }
 
     pub fn has_geometry(&self) -> bool {
-        self.crop.is_some() || self.angle != 0.0 || self.rot90 % 4 != 0 || self.flip_h || self.flip_v
+        self.crop.is_some() || self.angle != 0.0 || self.persp_v != 0.0 || self.persp_h != 0.0 || self.rot90 % 4 != 0 || self.flip_h || self.flip_v
     }
 
     /// Copies this edit's look but takes the turn, straighten and crop from `geometry`.
@@ -243,6 +250,8 @@ impl Edit {
         Edit {
             crop: geometry.crop,
             angle: geometry.angle,
+            persp_v: geometry.persp_v,
+            persp_h: geometry.persp_h,
             rot90: geometry.rot90,
             flip_h: geometry.flip_h,
             flip_v: geometry.flip_v,
@@ -254,7 +263,7 @@ impl Edit {
 
     /// Only the turn, straighten and crop (what "before" shows).
     pub fn geometry_only(&self) -> Edit {
-        Edit { crop: self.crop, angle: self.angle, rot90: self.rot90, flip_h: self.flip_h, flip_v: self.flip_v, ..Edit::default() }
+        Edit { crop: self.crop, angle: self.angle, persp_v: self.persp_v, persp_h: self.persp_h, rot90: self.rot90, flip_h: self.flip_h, flip_v: self.flip_v, ..Edit::default() }
     }
 
     /// A short stamp of the settings, used to name cached thumbnails. 0 for "no edit".
@@ -786,6 +795,9 @@ pub fn geometry(src: &RgbaImage, e: &Edit, with_crop: bool) -> RgbaImage {
     }
     if e.flip_v {
         image::imageops::flip_vertical_in_place(&mut img);
+    }
+    if e.persp_v != 0.0 || e.persp_h != 0.0 {
+        img = crate::persp::apply(&img, e.persp_v, e.persp_h);
     }
     let crop = if with_crop { e.crop } else { None };
     if e.angle == 0.0 && crop.is_none() {

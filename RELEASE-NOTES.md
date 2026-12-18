@@ -1,4 +1,13 @@
-# Glint 0.13.0
+# Glint 0.14.0
+
+- **Perspective.** In the Crop tool, a new Perspective section has Vertical and Horizontal
+  sliders for pulling converging lines straight (a building shot from below, a page photographed
+  at an angle). The picture is zoomed just enough that no empty corners show. "Auto straighten
+  lines" finds leaning walls and horizons and sets both sliders for you; it leaves pictures
+  that are already straight alone, and you can fine-tune the result. Perspective copies and
+  pastes with the rest of a photo's turn and crop.
+
+## Glint 0.13.0
 
 - **Snapshots.** In Develop, open History and save the picture's whole look under a name
   (crop and masks included). Click a snapshot to go back to it; that is a normal step you can

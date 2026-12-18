@@ -567,10 +567,14 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
         dev.pick_wb = false;
     }
     if dev.crop_mode {
+        let mut msg: Option<String> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            crop_panel(ui, dev);
+            msg = crop_panel(ui, dev);
         });
+        if let Some(m) = msg {
+            s.say(m);
+        }
         return;
     }
     if dev.local_mode {
@@ -1049,7 +1053,8 @@ fn histogram(ui: &mut Ui, dev: &Dev) {
     }
 }
 
-fn crop_panel(ui: &mut Ui, dev: &mut Dev) {
+fn crop_panel(ui: &mut Ui, dev: &mut Dev) -> Option<String> {
+    let mut s_say: Option<String> = None;
     let p = kit::palette(ui.ctx());
     pane_title(ui, "Crop");
     let size = (dev.canvas.0 as f32, dev.canvas.1 as f32);
@@ -1130,6 +1135,27 @@ fn crop_panel(ui: &mut Ui, dev: &mut Dev) {
             dev.edit.crop = Some(develop::inscribed_crop(size.0, size.1, dev.edit.angle));
         }
     }
+    ui.add_space(8.0);
+    if head(ui, "Perspective", dev.edit.persp_v != 0.0 || dev.edit.persp_h != 0.0) {
+        (dev.edit.persp_v, dev.edit.persp_h) = (0.0, 0.0);
+    }
+    if ui.button("Auto straighten lines").on_hover_text("Finds leaning walls and horizons and pulls them straight. Works best on buildings.").clicked() {
+        match &dev.geo_small {
+            Some(img) => {
+                let (dv, dh) = glint_core::persp::estimate(img);
+                if dv == 0.0 && dh == 0.0 {
+                    s_say = Some("No leaning lines found".to_string());
+                } else {
+                    dev.edit.persp_v = (dev.edit.persp_v + dv).clamp(-100.0, 100.0);
+                    dev.edit.persp_h = (dev.edit.persp_h + dh).clamp(-100.0, 100.0);
+                }
+            }
+            None => s_say = Some("The picture is still loading".to_string()),
+        }
+    }
+    ui.add_space(4.0);
+    slider(ui, "Vertical", &mut dev.edit.persp_v, -100.0..=100.0, 1.0, 0);
+    slider(ui, "Horizontal", &mut dev.edit.persp_h, -100.0..=100.0, 1.0, 0);
     ui.add_space(12.0);
     if ui.add_enabled(dev.edit.crop.is_some() || dev.edit.angle != 0.0, egui::Button::new("Reset crop")).clicked() {
         dev.edit.crop = None;
@@ -1139,6 +1165,7 @@ fn crop_panel(ui: &mut Ui, dev: &mut Dev) {
     ui.add_space(8.0);
     ui.label(RichText::new("Drag the corners or edges. Drag inside to move the crop.").small().color(p.muted));
     let _ = (Margin::ZERO, widgets::GOLD);
+    s_say
 }
 
 #[cfg(test)]
