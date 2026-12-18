@@ -4,6 +4,7 @@
 pub mod camera;
 pub mod catalog;
 pub mod develop;
+pub mod export;
 pub mod heic;
 pub mod import;
 pub mod local;

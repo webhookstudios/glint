@@ -492,7 +492,7 @@ fn denoise(img: &mut RgbaImage, amount: f32) {
     });
 }
 
-fn sharpen(img: &mut RgbaImage, amount: f32) {
+pub(crate) fn sharpen(img: &mut RgbaImage, amount: f32) {
     let b = blur(img, (1.0 * long_edge_scale(img)).clamp(0.7, 3.5));
     let k = amount / 100.0 * 1.6;
     img.par_chunks_mut(4).zip(b.as_raw().par_chunks(4)).for_each(|(p, q)| {

@@ -51,6 +51,8 @@ pub struct Settings {
     pub sort: String,
     pub last_import_dir: String,
     pub show_info: bool,
+    pub export: crate::export::ExportSettings,
+    pub sheet: crate::export::SheetSettings,
 }
 
 impl Default for Settings {
@@ -65,6 +67,8 @@ impl Default for Settings {
             sort: "newest".into(),
             last_import_dir: String::new(),
             show_info: true,
+            export: Default::default(),
+            sheet: Default::default(),
         }
     }
 }

@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use glint_core::develop::Edit;
+use glint_core::export;
 use glint_core::import::{self, Progress, Summary};
 use glint_core::settings::{Paths, Settings};
 use glint_core::{Catalog, Filter, Photo, Scope, Sort};
@@ -44,12 +45,18 @@ pub enum Action {
     CopyEdit,
     PasteEdit,
     ResetEdits,
+    /// Open the Export window for the selected photos.
+    OpenExport,
+    StartExport,
+    CancelExport,
     Quit,
 }
 
 pub enum Dialog {
     About,
     Shortcuts,
+    /// The photos to export, and whether to make contact sheets instead.
+    Export { ids: Vec<i64>, sheet: bool },
 }
 
 pub struct Toast {
@@ -69,6 +76,18 @@ pub struct ImportJob {
     pub name: String,
 }
 
+enum ExportMsg {
+    Progress(export::Progress),
+    Done(Result<export::Summary, String>),
+}
+
+pub struct ExportJob {
+    rx: Receiver<ExportMsg>,
+    cancel: Arc<AtomicBool>,
+    pub progress: export::Progress,
+    pub what: String,
+}
+
 pub struct Studio {
     pub paths: Paths,
     pub settings: Settings,
@@ -86,6 +105,7 @@ pub struct Studio {
     pub albums: Vec<(i64, String, i64)>,
     pub loader: Loader,
     pub import: Option<ImportJob>,
+    pub export: Option<ExportJob>,
     pub toast: Option<Toast>,
     pub dialog: Option<Dialog>,
     pub confirm_remove: Option<Vec<i64>>,
@@ -130,6 +150,7 @@ impl Studio {
             albums: Vec::new(),
             loader,
             import: None,
+            export: None,
             toast: None,
             dialog: None,
             confirm_remove: None,
@@ -331,6 +352,67 @@ impl Studio {
         }
     }
 
+    fn start_export(&mut self, ctx: &egui::Context, ids: Vec<i64>, sheet: bool) {
+        if self.export.is_some() {
+            self.say("An export is already running");
+            return;
+        }
+        self.save_dev(true);
+        let photos: Vec<Photo> = self.photos.iter().filter(|p| ids.contains(&p.id)).cloned().collect();
+        if photos.is_empty() {
+            return;
+        }
+        self.settings.save(&self.paths.config);
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (cancel2, ctx2, set, sh) = (cancel.clone(), ctx.clone(), self.settings.export.clone(), self.settings.sheet.clone());
+        let what = if sheet { "contact sheet".to_string() } else { plural(photos.len(), "photo", "photos") };
+        std::thread::spawn(move || {
+            let tx2 = tx.clone();
+            let ctx3 = ctx2.clone();
+            let progress = move |p| {
+                let _ = tx2.send(ExportMsg::Progress(p));
+                ctx3.request_repaint();
+            };
+            let r = if sheet {
+                export::contact_sheets(&photos, &sh, &set, &cancel2, progress).map(|files| export::Summary { cancelled: cancel2.load(Ordering::Relaxed), files, failed: 0 })
+            } else {
+                Ok(export::export_batch(&photos, &set, &cancel2, progress))
+            };
+            let _ = tx.send(ExportMsg::Done(r));
+            ctx2.request_repaint();
+        });
+        self.dialog = None;
+        self.export = Some(ExportJob { rx, cancel, progress: export::Progress::default(), what });
+    }
+
+    /// Takes news from a running export. Call once per frame.
+    pub fn poll_export(&mut self) {
+        let Some(job) = &mut self.export else { return };
+        let mut finished = None;
+        while let Ok(m) = job.rx.try_recv() {
+            match m {
+                ExportMsg::Progress(p) => job.progress = p,
+                ExportMsg::Done(r) => finished = Some(r),
+            }
+        }
+        let Some(r) = finished else { return };
+        self.export = None;
+        match r {
+            Ok(sum) => {
+                let mut text = if sum.files.is_empty() { "Nothing was exported".to_string() } else { format!("Exported {} to {}", plural(sum.files.len(), "file", "files"), self.settings.export.dir) };
+                if sum.failed > 0 {
+                    text += &format!(" · {} could not be made", sum.failed);
+                }
+                if sum.cancelled {
+                    text += " · stopped early";
+                }
+                self.say(text);
+            }
+            Err(e) => self.say(format!("Export failed: {e}")),
+        }
+    }
+
     pub fn apply_action(&mut self, ctx: &egui::Context, a: Action) {
         match a {
             Action::PickFolder => {
@@ -427,6 +509,26 @@ impl Studio {
                     d.saved = Edit::default();
                 }
                 self.say(format!("Reset {}", plural(ids.len(), "photo", "photos")));
+            }
+            Action::OpenExport => {
+                let ids = self.targets();
+                if ids.is_empty() {
+                    self.say("Select a photo to export");
+                } else {
+                    self.save_dev(true);
+                    self.dialog = Some(Dialog::Export { ids, sheet: false });
+                }
+            }
+            Action::StartExport => {
+                if let Some(Dialog::Export { ids, sheet }) = &self.dialog {
+                    let (ids, sheet) = (ids.clone(), *sheet);
+                    self.start_export(ctx, ids, sheet);
+                }
+            }
+            Action::CancelExport => {
+                if let Some(j) = &self.export {
+                    j.cancel.store(true, Ordering::Relaxed);
+                }
             }
             Action::Rate(r) => self.edit(|c, ids| c.set_rating(ids, r)),
             Action::Flag(f) => self.edit(|c, ids| c.set_flag(ids, f)),

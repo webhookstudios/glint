@@ -1,3 +1,12 @@
+# Glint 0.5.0
+
+Export. Press Ctrl+Shift+E (or right-click, or the main menu) to export the selected photos with
+their edits: JPEG, PNG, lossless WebP or TIFF, at full size, a long edge or a percent, with
+optional output sharpening and a text watermark. Contact sheets lay photos out on Letter, A4 or
+square pages. Exports run in the background with a progress bar and a stop button. Files are never
+overwritten; a taken name gets a number. Originals are never touched. Camera details (EXIF) are
+not copied into exported files yet. New icon.
+
 # Glint 0.4.0
 
 Local edits. Press M in Develop for brush, linear and radial masks, each with its own exposure,

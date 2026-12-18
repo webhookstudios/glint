@@ -44,6 +44,10 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
                     s.actions.push(Action::PickFiles);
                     ui.close();
                 }
+                if ui.button(format!("{}  Export…", icons::EXPORT)).clicked() {
+                    s.actions.push(Action::OpenExport);
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button(format!("{}  Keyboard shortcuts", icons::KEYBOARD)).clicked() {
                     s.dialog = Some(Dialog::Shortcuts);
@@ -73,7 +77,15 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
 pub fn show_status(ui: &mut Ui, s: &mut Studio) {
     let p = kit::palette(ui.ctx());
     ui.horizontal_centered(|ui| {
-        if let Some(job) = &s.import {
+        if let Some(job) = &s.export {
+            let pr = &job.progress;
+            let frac = if pr.total > 0 { pr.done as f32 / pr.total as f32 } else { 0.0 };
+            ui.add(egui::ProgressBar::new(frac).desired_width(180.0).desired_height(8.0).corner_radius(4));
+            ui.label(RichText::new(format!("Exporting {} · {} of {}", job.what, pr.done, pr.total)).small().color(p.muted));
+            if kit::icon_button_sized(ui, icons::X, "Stop exporting", 13.0, true, None).clicked() {
+                s.actions.push(Action::CancelExport);
+            }
+        } else if let Some(job) = &s.import {
             let pr = &job.progress;
             let frac = if pr.total > 0 { pr.done as f32 / pr.total as f32 } else { 0.0 };
             ui.add(egui::ProgressBar::new(frac).desired_width(180.0).desired_height(8.0).corner_radius(4));
@@ -100,8 +112,10 @@ pub fn show_dialogs(ctx: &egui::Context, s: &mut Studio) {
     let frame = || {
         egui::Frame::window(&ctx.global_style()).fill(p.popover_bg).stroke(Stroke::new(1.0, p.line)).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(20))
     };
+    crate::export_ui::window(ctx, s);
     if let Some(d) = &s.dialog {
         let (title, about) = match d {
+            Dialog::Export { .. } => return,
             Dialog::About => ("About Glint", true),
             Dialog::Shortcuts => ("Keyboard shortcuts", false),
         };
@@ -154,6 +168,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Rate", "1 – 5, and 0 to clear"),
         ("Pick, reject, clear", "P, X, U"),
         ("Color label", "6 red · 7 yellow · 8 green · 9 blue"),
+        ("Export the selected photos", "Ctrl+Shift+E"),
         ("Select all", "Ctrl+A"),
         ("Remove from Glint", "Delete"),
         ("Edit the photo", "D"),

@@ -58,6 +58,9 @@ impl GlintApp {
             if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::C)) {
                 acts.push(Action::CopyEdit);
             }
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::E)) {
+                acts.push(Action::OpenExport);
+            }
             if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::V)) {
                 acts.push(Action::PasteEdit);
             }
@@ -205,6 +208,7 @@ impl eframe::App for GlintApp {
         self.apply_theme(&ctx);
         self.studio.loader.pump(&ctx);
         self.studio.poll_import();
+        self.studio.poll_export();
         if self.studio.viewer.is_none() {
             self.studio.dev = None;
         }

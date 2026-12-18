@@ -1,0 +1,224 @@
+//! The Export window: where the finished files go, their format and size, and contact sheets.
+
+use egui::{Margin, RichText, Stroke, Vec2};
+use glint_core::export::{Format, Page, Resize, Sharpen, Watermark};
+use sedge_kit as kit;
+
+use crate::state::{Action, Dialog, Studio};
+use crate::widgets::plural;
+
+pub fn window(ctx: &egui::Context, s: &mut Studio) {
+    let Some(Dialog::Export { ids, sheet }) = &s.dialog else { return };
+    let (n, mut sheet_now) = (ids.len(), *sheet);
+    let p = kit::palette(ctx);
+    let frame = egui::Frame::window(&ctx.global_style()).fill(p.popover_bg).stroke(Stroke::new(1.0, p.line)).corner_radius(egui::CornerRadius::same(16)).inner_margin(Margin::same(20));
+    let mut open = true;
+    let mut start = false;
+    egui::Window::new("Export").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).default_width(440.0).frame(frame).show(ctx, |ui| {
+        ui.label(RichText::new(format!("{} · your originals are not changed", plural(n, "photo", "photos"))).small().color(p.muted));
+        ui.add_space(6.0);
+        kit::segmented(ui, "export-kind", &mut sheet_now, &[(false, "Pictures"), (true, "Contact sheet")]);
+        ui.add_space(8.0);
+        egui::Grid::new("export-grid").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
+            ui.label("Save to");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut s.settings.export.dir).desired_width(250.0));
+                if ui.button("Choose…").clicked() {
+                    let mut d = rfd::FileDialog::new().set_title("Save exported photos to");
+                    if !s.settings.export.dir.is_empty() {
+                        d = d.set_directory(&s.settings.export.dir);
+                    }
+                    if let Some(f) = d.pick_folder() {
+                        s.settings.export.dir = f.to_string_lossy().into();
+                    }
+                }
+            });
+            ui.end_row();
+            if sheet_now {
+                let o = &mut s.settings.sheet;
+                ui.label("Page");
+                ui.horizontal(|ui| {
+                    for pg in Page::ALL {
+                        if kit::pill_small(ui, o.page == pg, pg.label()).clicked() {
+                            o.page = pg;
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label("Columns");
+                ui.add(egui::Slider::new(&mut o.columns, 2..=8));
+                ui.end_row();
+                ui.label("File names");
+                ui.checkbox(&mut o.names, "Print under each picture");
+                ui.end_row();
+                ui.label("");
+                let per = glint_core::export::sheet_capacity(o);
+                ui.label(RichText::new(format!("{} per page · {}", per, plural(n.div_ceil(per), "page", "pages"))).small().color(p.muted));
+                ui.end_row();
+            } else {
+                let e = &mut s.settings.export;
+                ui.label("Format");
+                ui.horizontal(|ui| {
+                    for f in Format::ALL {
+                        if kit::pill_small(ui, e.format == f, f.label()).clicked() {
+                            e.format = f;
+                        }
+                    }
+                });
+                ui.end_row();
+                if e.format == Format::Jpeg {
+                    ui.label("Quality");
+                    ui.add(egui::Slider::new(&mut e.quality, 50..=100));
+                    ui.end_row();
+                }
+                ui.label("Size");
+                ui.vertical(|ui| {
+                    let kind = match e.resize {
+                        Resize::Original => 0,
+                        Resize::LongEdge(_) => 1,
+                        Resize::Percent(_) => 2,
+                    };
+                    ui.horizontal(|ui| {
+                        if kit::pill_small(ui, kind == 0, "Original").clicked() {
+                            e.resize = Resize::Original;
+                        }
+                        if kit::pill_small(ui, kind == 1, "Long edge").clicked() && kind != 1 {
+                            e.resize = Resize::LongEdge(2048);
+                        }
+                        if kit::pill_small(ui, kind == 2, "Percent").clicked() && kind != 2 {
+                            e.resize = Resize::Percent(50);
+                        }
+                    });
+                    match &mut e.resize {
+                        Resize::LongEdge(v) => {
+                            ui.add(egui::DragValue::new(v).range(64..=20000).suffix(" px"));
+                        }
+                        Resize::Percent(v) => {
+                            ui.add(egui::DragValue::new(v).range(5..=400).suffix(" %"));
+                        }
+                        Resize::Original => {}
+                    }
+                    if e.resize != Resize::Original {
+                        ui.checkbox(&mut e.enlarge, "Allow making pictures bigger");
+                    }
+                });
+                ui.end_row();
+                ui.label("Sharpen");
+                ui.horizontal(|ui| {
+                    for sh in Sharpen::ALL {
+                        if kit::pill_small(ui, e.sharpen == sh, sh.label()).clicked() {
+                            e.sharpen = sh;
+                        }
+                    }
+                });
+                ui.end_row();
+                ui.label("Watermark");
+                ui.vertical(|ui| {
+                    let mut on = e.watermark.is_some();
+                    if ui.checkbox(&mut on, "Write text on each picture").changed() {
+                        e.watermark = on.then(|| Watermark { text: "© ".into(), ..Default::default() });
+                    }
+                    if let Some(w) = &mut e.watermark {
+                        ui.add(egui::TextEdit::singleline(&mut w.text).hint_text("Your name").desired_width(220.0));
+                        ui.horizontal(|ui| {
+                            for (c, t) in [(0u8, "Top left"), (1, "Top right"), (2, "Bottom left"), (3, "Bottom right")] {
+                                if kit::pill_small(ui, w.corner == c, t).clicked() {
+                                    w.corner = c;
+                                }
+                            }
+                        });
+                        ui.add(egui::Slider::new(&mut w.size, 1.0..=10.0).text("Size"));
+                        ui.add(egui::Slider::new(&mut w.opacity, 10.0..=100.0).text("Opacity"));
+                    }
+                });
+                ui.end_row();
+                ui.label("Add to name");
+                ui.add(egui::TextEdit::singleline(&mut e.suffix).hint_text("for example -web").desired_width(160.0));
+                ui.end_row();
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new("Files are never overwritten: a name that is taken gets a number. Camera details are not copied into exported files yet.").small().color(p.muted));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let ok = !s.settings.export.dir.trim().is_empty();
+            let label = if sheet_now { "Make contact sheet" } else { "Export" };
+            if ui.add_enabled(ok, egui::Button::new(RichText::new(label).strong())).clicked() {
+                start = true;
+            }
+            if ui.button("Cancel").clicked() {
+                s.dialog = None;
+            }
+        });
+    });
+    if let Some(Dialog::Export { sheet, .. }) = &mut s.dialog {
+        *sheet = sheet_now;
+    }
+    if !open {
+        s.dialog = None;
+    }
+    if start {
+        s.actions.push(Action::StartExport);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glint_core::settings::Paths;
+    use std::sync::atomic::AtomicBool;
+
+    fn draw(ctx: &egui::Context, s: &mut Studio) {
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 800.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = ui;
+            window(ui.ctx(), s);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn export_window_makes_pictures_and_a_contact_sheet_and_shows_progress_then_a_toast() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-exportui", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for (i, n) in ["a", "b", "c"].iter().enumerate() {
+            image::RgbImage::from_fn(300, 200, |x, y| image::Rgb([(x as usize + i * 40) as u8, y as u8, 90])).save(root.join(format!("photos/{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let mut s = Studio::with_paths(&ctx, paths);
+        s.apply_action(&ctx, Action::SelectAll);
+        s.apply_action(&ctx, Action::OpenExport);
+        assert!(matches!(s.dialog, Some(Dialog::Export { .. })));
+        s.settings.export.dir = root.join("out").to_string_lossy().into();
+        s.settings.export.resize = Resize::LongEdge(100);
+        draw(&ctx, &mut s);
+        for sheet in [false, true] {
+            if let Some(Dialog::Export { sheet: sh, .. }) = &mut s.dialog {
+                *sh = sheet;
+            }
+            draw(&ctx, &mut s);
+            s.apply_action(&ctx, Action::StartExport);
+            assert!(s.export.is_some() && s.dialog.is_none());
+            for _ in 0..400 {
+                s.poll_export();
+                if s.export.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            assert!(s.export.is_none(), "export never finished");
+            assert!(s.toast.as_ref().is_some_and(|t| t.text.starts_with("Exported")), "{:?}", s.toast.as_ref().map(|t| &t.text));
+            s.apply_action(&ctx, Action::OpenExport);
+        }
+        let names: Vec<String> = std::fs::read_dir(root.join("out")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names.iter().filter(|n| n.ends_with(".jpg") && !n.starts_with("Contact")).count(), 3, "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("Contact sheet")), "{names:?}");
+        let one = names.iter().find(|n| n.starts_with('a')).unwrap();
+        assert_eq!(image::open(root.join("out").join(one)).unwrap().width(), 100);
+    }
+}

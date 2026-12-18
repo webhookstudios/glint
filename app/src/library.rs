@@ -401,6 +401,10 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
         s.actions.push(Action::Develop(photo.id));
         ui.close();
     }
+    if ui.button(format!("{}  Export…", icons::EXPORT)).clicked() {
+        s.actions.push(Action::OpenExport);
+        ui.close();
+    }
     if ui.button(format!("{}  Copy settings", icons::COPY)).clicked() {
         s.actions.push(Action::CopyEdit);
         ui.close();
