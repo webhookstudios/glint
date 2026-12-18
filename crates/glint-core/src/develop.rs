@@ -56,6 +56,10 @@ pub struct Edit {
     /// Perspective: pull converging verticals (-100 to 100) and horizontals straight.
     pub persp_v: f32,
     pub persp_h: f32,
+    /// Lens fixes: distortion and color fringing (-100 to 100), and halo removal (0 to 100).
+    pub lens_distortion: f32,
+    pub lens_ca: f32,
+    pub defringe: f32,
     /// Quarter turns clockwise, 0 to 3.
     pub rot90: u8,
     pub flip_h: bool,
@@ -92,6 +96,9 @@ impl Default for Edit {
             angle: 0.0,
             persp_v: 0.0,
             persp_h: 0.0,
+            lens_distortion: 0.0,
+            lens_ca: 0.0,
+            defringe: 0.0,
             rot90: 0,
             flip_h: false,
             flip_v: false,
@@ -172,6 +179,7 @@ impl Edit {
             e.clarity = from.clarity;
             e.sharpen = from.sharpen;
             e.noise = from.noise;
+            e.defringe = from.defringe;
         }
         if p.effects {
             e.vignette = from.vignette;
@@ -181,6 +189,8 @@ impl Edit {
             e.angle = from.angle;
             e.persp_v = from.persp_v;
             e.persp_h = from.persp_h;
+            e.lens_distortion = from.lens_distortion;
+            e.lens_ca = from.lens_ca;
             e.rot90 = from.rot90;
             e.flip_h = from.flip_h;
             e.flip_v = from.flip_v;
@@ -195,12 +205,12 @@ impl Edit {
 
     /// A few words saying what differs between two edits, for the history list.
     pub fn describe_change(&self, to: &Edit) -> String {
-        let nums: [(&str, f32, f32, usize); 20] = [
+        let nums: [(&str, f32, f32, usize); 23] = [
             ("Exposure", self.exposure, to.exposure, 2), ("Contrast", self.contrast, to.contrast, 0), ("Highlights", self.highlights, to.highlights, 0),
             ("Shadows", self.shadows, to.shadows, 0), ("Whites", self.whites, to.whites, 0), ("Blacks", self.blacks, to.blacks, 0),
             ("Temperature", self.temp, to.temp, 0), ("Tint", self.tint, to.tint, 0), ("Vibrance", self.vibrance, to.vibrance, 0),
             ("Saturation", self.saturation, to.saturation, 0), ("Clarity", self.clarity, to.clarity, 0), ("Sharpening", self.sharpen, to.sharpen, 0),
-            ("Noise reduction", self.noise, to.noise, 0), ("Vignette", self.vignette, to.vignette, 0), ("Straighten", self.angle, to.angle, 1), ("Vertical perspective", self.persp_v, to.persp_v, 0), ("Horizontal perspective", self.persp_h, to.persp_h, 0),
+            ("Noise reduction", self.noise, to.noise, 0), ("Vignette", self.vignette, to.vignette, 0), ("Straighten", self.angle, to.angle, 1), ("Vertical perspective", self.persp_v, to.persp_v, 0), ("Horizontal perspective", self.persp_h, to.persp_h, 0), ("Distortion", self.lens_distortion, to.lens_distortion, 0), ("Color fringing", self.lens_ca, to.lens_ca, 0), ("Defringe", self.defringe, to.defringe, 0),
             ("Balance", self.grade_balance, to.grade_balance, 0), ("", 0.0, 0.0, 0), ("", 0.0, 0.0, 0),
         ];
         let mut parts: Vec<String> = nums.iter().filter(|n| !n.0.is_empty() && n.1 != n.2).map(|n| format!("{} {:+.*}", n.0, n.3, n.2)).collect();
@@ -237,7 +247,7 @@ impl Edit {
     }
 
     pub fn has_geometry(&self) -> bool {
-        self.crop.is_some() || self.angle != 0.0 || self.persp_v != 0.0 || self.persp_h != 0.0 || self.rot90 % 4 != 0 || self.flip_h || self.flip_v
+        self.crop.is_some() || self.angle != 0.0 || self.persp_v != 0.0 || self.persp_h != 0.0 || self.lens_distortion != 0.0 || self.lens_ca != 0.0 || self.rot90 % 4 != 0 || self.flip_h || self.flip_v
     }
 
     /// Copies this edit's look but takes the turn, straighten and crop from `geometry`.
@@ -252,6 +262,8 @@ impl Edit {
             angle: geometry.angle,
             persp_v: geometry.persp_v,
             persp_h: geometry.persp_h,
+            lens_distortion: geometry.lens_distortion,
+            lens_ca: geometry.lens_ca,
             rot90: geometry.rot90,
             flip_h: geometry.flip_h,
             flip_v: geometry.flip_v,
@@ -263,7 +275,7 @@ impl Edit {
 
     /// Only the turn, straighten and crop (what "before" shows).
     pub fn geometry_only(&self) -> Edit {
-        Edit { crop: self.crop, angle: self.angle, persp_v: self.persp_v, persp_h: self.persp_h, rot90: self.rot90, flip_h: self.flip_h, flip_v: self.flip_v, ..Edit::default() }
+        Edit { crop: self.crop, angle: self.angle, persp_v: self.persp_v, persp_h: self.persp_h, lens_distortion: self.lens_distortion, lens_ca: self.lens_ca, rot90: self.rot90, flip_h: self.flip_h, flip_v: self.flip_v, ..Edit::default() }
     }
 
     /// A short stamp of the settings, used to name cached thumbnails. 0 for "no edit".
@@ -340,7 +352,7 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+pub(crate) fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let mx = r.max(g).max(b);
     let mn = r.min(g).min(b);
     let d = mx - mn;
@@ -796,6 +808,9 @@ pub fn geometry(src: &RgbaImage, e: &Edit, with_crop: bool) -> RgbaImage {
     if e.flip_v {
         image::imageops::flip_vertical_in_place(&mut img);
     }
+    if e.lens_distortion != 0.0 || e.lens_ca != 0.0 {
+        img = crate::lens::apply(&img, e.lens_distortion, e.lens_ca);
+    }
     if e.persp_v != 0.0 || e.persp_h != 0.0 {
         img = crate::persp::apply(&img, e.persp_v, e.persp_h);
     }
@@ -967,6 +982,9 @@ pub fn color(src: &RgbaImage, e: &Edit) -> RgbaImage {
             orow[i..i + 4].copy_from_slice(&[px[0], px[1], px[2], a]);
         }
     });
+    if e.defringe > 0.0 {
+        crate::lens::defringe(&mut out, e.defringe);
+    }
     if e.noise > 0.0 {
         denoise(&mut out, e.noise);
     }

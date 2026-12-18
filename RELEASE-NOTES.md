@@ -1,4 +1,15 @@
-# Glint 0.14.0
+# Glint 0.15.0
+
+- **Lens fixes.** In the Crop tool, a new Lens section has **Distortion** (plus straightens
+  lines that bow outward, minus the other way; the picture is zoomed just enough to avoid empty
+  corners) and **Color fringing** (red and blue edges that grow toward the corners). "Auto fix
+  color fringing" measures your picture's edges and sets it, and says so when there is nothing
+  to fix.
+- **Remove halos** (Detail tab) fades the purple and green halos next to bright edges. Only pixels
+  near strong edges are touched, so purple flowers and green leaves keep their color.
+- Lens settings copy and paste with the turn and crop; Remove halos with the Detail settings.
+
+## Glint 0.14.0
 
 - **Perspective.** In the Crop tool, a new Perspective section has Vertical and Horizontal
   sliders for pulling converging lines straight (a building shot from below, a page photographed

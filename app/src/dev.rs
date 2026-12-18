@@ -32,6 +32,8 @@ struct Request {
     want_before: bool,
     /// Draw on a half-size copy (while a slider is being dragged).
     fast: bool,
+    /// Also measure color fringing on the full-size picture and report it.
+    auto_ca: bool,
 }
 
 pub struct Output {
@@ -52,6 +54,8 @@ pub enum Msg {
     Ready(Box<Output>),
     /// A small copy of the untouched picture (for auto white balance).
     Sample(image::RgbaImage),
+    /// The measured color fringing setting.
+    Ca(f32),
 }
 
 fn to_color(img: &image::RgbaImage) -> egui::ColorImage {
@@ -81,6 +85,9 @@ pub struct Dev {
     sent: Option<(Edit, bool, bool, bool, bool)>,
     /// Show where the picture is blown out (red) or pure black (blue).
     pub clip: bool,
+    /// Set by the Lens section's Auto button; the next render also measures color fringing.
+    pub want_ca: bool,
+    pub ca_note: Option<String>,
     /// Named saved looks for this photo (id, name, created, edit); None until loaded.
     pub snaps: Option<Vec<(i64, String, i64, Edit)>>,
     pub snap_name: String,
@@ -168,6 +175,10 @@ impl Dev {
                         geo_key = Some(key);
                     }
                 }
+                if req.auto_ca {
+                    let turned = develop::geometry(&proxy, &Edit { rot90: req.edit.rot90, flip_h: req.edit.flip_h, flip_v: req.edit.flip_v, ..Edit::default() }, false);
+                    let _ = out_tx.send(Msg::Ca(glint_core::lens::estimate_ca(&turned)));
+                }
                 let out = Output { serial: req.serial, after: to_color(&after), before, hist, mask_src, geo_small, canvas: canvas_of(&req.edit) };
                 if out_tx.send(Msg::Ready(Box::new(out))).is_err() {
                     return;
@@ -210,6 +221,8 @@ impl Dev {
             tab: 0,
             sample: None,
             clip: false,
+            want_ca: false,
+            ca_note: None,
             snaps: None,
             snap_name: String::new(),
             clip_tex: None,
@@ -228,6 +241,10 @@ impl Dev {
             match m {
                 Msg::Failed => self.failed = true,
                 Msg::Sample(img) => self.sample = Some(img),
+                Msg::Ca(v) => {
+                    self.edit.lens_ca = v;
+                    self.ca_note = Some(if v == 0.0 { "No color fringing found".to_string() } else { "Color fringing set".to_string() });
+                }
                 Msg::Ready(o) => newest = Some(o),
             }
         }
@@ -252,9 +269,10 @@ impl Dev {
         let fast = ctx.input(|i| i.pointer.any_down()) && self.edit != self.saved;
         // Turning the warning on or off asks for a fresh picture so the overlay can be made.
         let key = (self.edit.clone(), self.crop_mode, want_before, fast, self.clip);
-        if self.sent.as_ref() != Some(&key) && !self.failed {
+        let ca = std::mem::take(&mut self.want_ca);
+        if (self.sent.as_ref() != Some(&key) || ca) && !self.failed {
             self.serial += 1;
-            let _ = self.tx.send(Request { serial: self.serial, edit: self.edit.clone(), crop_mode: self.crop_mode, want_before, fast });
+            let _ = self.tx.send(Request { serial: self.serial, edit: self.edit.clone(), crop_mode: self.crop_mode, want_before, fast, auto_ca: ca });
             self.sent = Some(key);
         }
     }

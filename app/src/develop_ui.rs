@@ -765,12 +765,13 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
                 grading(ui, e);
             }
             3 => {
-                if head(ui, "Detail", e.clarity != 0.0 || e.sharpen != 0.0 || e.noise != 0.0) {
-                    (e.clarity, e.sharpen, e.noise) = (0.0, 0.0, 0.0);
+                if head(ui, "Detail", e.clarity != 0.0 || e.sharpen != 0.0 || e.noise != 0.0 || e.defringe != 0.0) {
+                    (e.clarity, e.sharpen, e.noise, e.defringe) = (0.0, 0.0, 0.0, 0.0);
                 }
                 slider(ui, "Clarity", &mut e.clarity, -100.0..=100.0, 1.0, 0);
                 slider(ui, "Sharpening", &mut e.sharpen, 0.0..=100.0, 1.0, 0);
                 slider(ui, "Noise reduction", &mut e.noise, 0.0..=100.0, 1.0, 0);
+                slider(ui, "Remove halos", &mut e.defringe, 0.0..=100.0, 1.0, 0);
             }
             _ => {
                 if head(ui, "Effects", e.vignette != 0.0) {
@@ -1156,6 +1157,21 @@ fn crop_panel(ui: &mut Ui, dev: &mut Dev) -> Option<String> {
     ui.add_space(4.0);
     slider(ui, "Vertical", &mut dev.edit.persp_v, -100.0..=100.0, 1.0, 0);
     slider(ui, "Horizontal", &mut dev.edit.persp_h, -100.0..=100.0, 1.0, 0);
+    ui.add_space(8.0);
+    if head(ui, "Lens", dev.edit.lens_distortion != 0.0 || dev.edit.lens_ca != 0.0) {
+        (dev.edit.lens_distortion, dev.edit.lens_ca) = (0.0, 0.0);
+    }
+    slider(ui, "Distortion", &mut dev.edit.lens_distortion, -100.0..=100.0, 1.0, 0);
+    ui.label(RichText::new("Plus straightens lines that bow outward (wide lenses).").small().color(p.muted));
+    ui.add_space(4.0);
+    slider(ui, "Color fringing", &mut dev.edit.lens_ca, -100.0..=100.0, 1.0, 0);
+    if ui.button("Auto fix color fringing").on_hover_text("Measures red and blue edges toward the corners and lines them up with green.").clicked() {
+        dev.want_ca = true;
+        dev.ca_note = Some("Measuring…".into());
+    }
+    if let Some(n) = &dev.ca_note {
+        ui.label(RichText::new(n).small().color(p.muted));
+    }
     ui.add_space(12.0);
     if ui.add_enabled(dev.edit.crop.is_some() || dev.edit.angle != 0.0, egui::Button::new("Reset crop")).clicked() {
         dev.edit.crop = None;
