@@ -1,4 +1,13 @@
-# Glint 0.11.1
+# Glint 0.12.0
+
+- **Exported JPEGs keep their details.** Camera, lens, exposure settings and date are written into
+  the exported file (new "Details" choice in Export). Where it was taken is only copied if you
+  tick "Keep where it was taken". Your original is never changed.
+- **Clipping warning.** Press J (or the warning icon in the top bar) to paint blown-out areas red
+  and pure black areas blue on the picture, so you can see what the Highlights, Whites and
+  Blacks sliders are doing.
+
+## Glint 0.11.1
 
 - **Wider white balance.** Temperature and Tint now go to +-200, so strong color casts (indoor
   bulbs, shade, sunsets) can be fully corrected, including from Auto white balance and the

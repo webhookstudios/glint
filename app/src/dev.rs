@@ -78,7 +78,10 @@ pub struct Dev {
     tx: Sender<Request>,
     rx: Receiver<Msg>,
     serial: u64,
-    sent: Option<(Edit, bool, bool, bool)>,
+    sent: Option<(Edit, bool, bool, bool, bool)>,
+    /// Show where the picture is blown out (red) or pure black (blue).
+    pub clip: bool,
+    pub clip_tex: Option<egui::TextureHandle>,
     pub after: Option<egui::TextureHandle>,
     pub before: Option<egui::TextureHandle>,
     pub hist: Option<[[u32; 64]; 4]>,
@@ -203,6 +206,8 @@ impl Dev {
             pane: Pane::Edit,
             tab: 0,
             sample: None,
+            clip: false,
+            clip_tex: None,
             last_change: Instant::now(),
             raw: photo.raw,
             preset_name: String::new(),
@@ -223,6 +228,7 @@ impl Dev {
         }
         if let Some(o) = newest {
             if o.serial == self.serial {
+                self.clip_tex = self.clip.then(|| ctx.load_texture(format!("dev-clip-{}", self.id), clip_overlay(&o.after), egui::TextureOptions::NEAREST));
                 self.after = Some(ctx.load_texture(format!("dev-after-{}", self.id), o.after, egui::TextureOptions::LINEAR));
                 self.hist = Some(o.hist);
                 self.mask_src = o.mask_src;
@@ -239,7 +245,8 @@ impl Dev {
         let want_before = self.compare != Compare::Off;
         // While the pointer is down (a slider drag), draw a half-size picture so it keeps up.
         let fast = ctx.input(|i| i.pointer.any_down()) && self.edit != self.saved;
-        let key = (self.edit.clone(), self.crop_mode, want_before, fast);
+        // Turning the warning on or off asks for a fresh picture so the overlay can be made.
+        let key = (self.edit.clone(), self.crop_mode, want_before, fast, self.clip);
         if self.sent.as_ref() != Some(&key) && !self.failed {
             self.serial += 1;
             let _ = self.tx.send(Request { serial: self.serial, edit: self.edit.clone(), crop_mode: self.crop_mode, want_before, fast });
@@ -472,5 +479,39 @@ mod history_tests {
         assert_eq!(d.edit.exposure, 0.0);
         d.jump(99);
         assert_eq!(d.edit.exposure, 0.0);
+    }
+}
+
+/// Red where a pixel has a channel at (nearly) full, blue where all channels are (nearly) black.
+pub fn clip_overlay(img: &egui::ColorImage) -> egui::ColorImage {
+    let pixels = img
+        .pixels()
+        .iter()
+        .map(|c| {
+            let mx = c.r().max(c.g()).max(c.b());
+            if mx >= 253 {
+                egui::Color32::from_rgba_unmultiplied(235, 40, 40, 190)
+            } else if mx <= 2 {
+                egui::Color32::from_rgba_unmultiplied(40, 90, 245, 190)
+            } else {
+                egui::Color32::TRANSPARENT
+            }
+        })
+        .collect();
+    egui::ColorImage::new(img.size(), pixels)
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn overlay_marks_blown_and_black_pixels_only() {
+        let px = vec![egui::Color32::from_rgb(255, 200, 200), egui::Color32::from_gray(128), egui::Color32::BLACK];
+        let o = clip_overlay(&egui::ColorImage::new([3, 1], px));
+        let o = o.pixels();
+        assert!(o[0].r() > 150 && o[0].a() > 100);
+        assert_eq!(o[1], egui::Color32::TRANSPARENT);
+        assert!(o[2].b() > 150 && o[2].a() > 100);
     }
 }

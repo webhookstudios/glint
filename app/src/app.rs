@@ -76,6 +76,9 @@ impl GlintApp {
                 } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Z)) {
                     d.undo();
                 }
+                if i.key_pressed(Key::J) && !i.modifiers.any() {
+                    d.clip = !d.clip;
+                }
                 if i.key_pressed(Key::Z) && !i.modifiers.any() {
                     d.zoom_toggle = true;
                 }

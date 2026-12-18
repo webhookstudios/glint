@@ -112,12 +112,16 @@ pub struct ExportSettings {
     pub watermark: Option<Watermark>,
     /// Added to the file name, before the extension.
     pub suffix: String,
+    /// Copy the camera, lens, settings and date into JPEG files.
+    pub keep_details: bool,
+    /// Also copy where the picture was taken (off unless asked for).
+    pub keep_location: bool,
 }
 
 impl Default for ExportSettings {
     fn default() -> Self {
         let dir = dirs::picture_dir().unwrap_or_else(|| PathBuf::from(".")).join("Glint Exports");
-        Self { dir: dir.to_string_lossy().into(), format: Format::Jpeg, quality: 92, resize: Resize::Original, enlarge: false, sharpen: Sharpen::None, watermark: None, suffix: String::new() }
+        Self { dir: dir.to_string_lossy().into(), format: Format::Jpeg, quality: 92, resize: Resize::Original, enlarge: false, sharpen: Sharpen::None, watermark: None, suffix: String::new(), keep_details: true, keep_location: false }
     }
 }
 
@@ -282,14 +286,18 @@ fn stem_of(p: &Photo, s: &ExportSettings) -> String {
 /// Makes one finished file. Returns where it went.
 pub fn export_one(p: &Photo, s: &ExportSettings) -> Result<PathBuf, String> {
     let img = render_full(p).ok_or_else(|| format!("Could not read {}", p.name))?;
-    write_finished(process(img, s), &stem_of(p, s), s)
+    write_finished(process(img, s), &stem_of(p, s), s, Some(p))
 }
 
-fn write_finished(img: RgbaImage, stem: &str, s: &ExportSettings) -> Result<PathBuf, String> {
+fn write_finished(img: RgbaImage, stem: &str, s: &ExportSettings, from: Option<&Photo>) -> Result<PathBuf, String> {
     let path = claim_path(Path::new(&s.dir), stem, s.format.ext()).map_err(|e| format!("Could not write to {}: {e}", s.dir))?;
     if let Err(e) = encode(&img, s.format, s.quality, &path) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
+    }
+    if s.format == Format::Jpeg && s.keep_details && let Some(p) = from && let Ok(bytes) = std::fs::read(&path) {
+        let with = crate::exifout::insert_into_jpeg(&bytes, &crate::exifout::build(p, s.keep_location));
+        let _ = std::fs::write(&path, with);
     }
     Ok(path)
 }

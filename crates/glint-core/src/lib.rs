@@ -5,6 +5,7 @@
 pub mod assistant;
 pub mod camera;
 pub mod catalog;
+pub mod exifout;
 pub mod develop;
 pub mod export;
 pub mod heic;

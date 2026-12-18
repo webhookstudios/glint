@@ -41,6 +41,10 @@ pub fn show_bar(ui: &mut Ui, s: &mut Studio) {
             kit::segmented(ui, "compare", &mut cmp, &[(Compare::Off, "After"), (Compare::Split, "Split"), (Compare::Before, "Before")]);
         });
         dev.compare = cmp;
+        ui.add_space(6.0);
+        if kit::icon_button(ui, icons::WARNING, if dev.clip { "Hide clipping warning (J)" } else { "Show where the picture is blown out (red) or pure black (blue) (J)" }).clicked() {
+            dev.clip = !dev.clip;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if kit::suggested_button(ui, "Done").clicked() {
                 leave = true;
@@ -124,6 +128,9 @@ pub fn show_canvas(ui: &mut Ui, s: &mut Studio) {
         }
         _ => {
             ui.painter().image(after.id(), r, FULL_UV, tint);
+            if dev.clip && let Some(c) = &dev.clip_tex {
+                ui.painter().image(c.id(), r, FULL_UV, Color32::WHITE);
+            }
         }
     }
     if dev.crop_mode {
