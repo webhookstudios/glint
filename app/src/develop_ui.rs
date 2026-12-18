@@ -345,6 +345,21 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
         ui.add_space(6.0);
         let e = &mut dev.edit;
         section(ui, "Basic", true, |ui| {
+            ui.horizontal(|ui| {
+                let auto = ui.add_enabled(dev.sample.is_some(), egui::Button::new("Auto white balance")).on_hover_text("Makes the average color neutral");
+                if auto.clicked()
+                    && let Some(img) = &dev.sample
+                {
+                    let (t, ti) = develop::auto_white_balance(img);
+                    e.temp = t;
+                    e.tint = ti;
+                }
+                if (e.temp != 0.0 || e.tint != 0.0) && ui.small_button("Reset").clicked() {
+                    e.temp = 0.0;
+                    e.tint = 0.0;
+                }
+            });
+            ui.add_space(4.0);
             slider(ui, "Temperature", &mut e.temp, -100.0..=100.0, 1.0, 0);
             slider(ui, "Tint", &mut e.tint, -100.0..=100.0, 1.0, 0);
             ui.add_space(4.0);
@@ -363,6 +378,7 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
                 slider(ui, "Saturation", &mut e.saturation, -100.0..=100.0, 1.0, 0);
             });
         });
+        section(ui, "Color grading", false, |ui| grading(ui, e));
         section(ui, if e.bw { "Black and white mix" } else { "Color mixer" }, false, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -402,6 +418,81 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
         let p = kit::palette(ui.ctx());
         ui.label(RichText::new("Your original file is never changed. Edits are saved with the photo in Glint.").small().color(p.muted));
     });
+}
+
+/// Three color wheels: drag inside a wheel to pick the tint (angle is the color, distance is how
+/// strong); the slider under it lightens or darkens that range.
+fn grading(ui: &mut Ui, e: &mut Edit) {
+    let p = kit::palette(ui.ctx());
+    let side = ((ui.available_width() - 24.0) / 3.0).clamp(70.0, 110.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (i, name) in ["Shadows", "Midtones", "Highlights"].iter().enumerate() {
+            ui.vertical(|ui| {
+                ui.set_width(side);
+                ui.label(RichText::new(*name).size(12.5).color(if e.grade[i][1] != 0.0 || e.grade[i][2] != 0.0 { p.accent } else { p.muted }));
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+                let (c, r) = (rect.center(), side / 2.0 - 3.0);
+                let paint = ui.painter_at(rect.expand(2.0));
+                // A fan of triangles: grey in the middle, full color at the rim.
+                let mut mesh = egui::Mesh::default();
+                mesh.colored_vertex(c, Color32::from_gray(70));
+                let n = 72;
+                for k in 0..=n {
+                    let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                    let (rr, gg, bb) = hue_rgb(a.to_degrees());
+                    mesh.colored_vertex(c + Vec2::new(a.cos(), a.sin()) * r, Color32::from_rgb(rr, gg, bb));
+                }
+                for k in 0..n as u32 {
+                    mesh.add_triangle(0, k + 1, k + 2);
+                }
+                paint.add(egui::Shape::mesh(mesh));
+                paint.circle_stroke(c, r, Stroke::new(1.0, p.line));
+                if let Some(pos) = resp.interact_pointer_pos()
+                    && (resp.dragged() || resp.clicked())
+                {
+                    let d = pos - c;
+                    e.grade[i][0] = d.y.atan2(d.x).to_degrees().rem_euclid(360.0).round();
+                    e.grade[i][1] = (d.length() / r * 100.0).clamp(0.0, 100.0).round();
+                }
+                if resp.double_clicked() {
+                    e.grade[i][1] = 0.0;
+                }
+                let a = e.grade[i][0].to_radians();
+                let dot = c + Vec2::new(a.cos(), a.sin()) * (e.grade[i][1] / 100.0 * r);
+                paint.circle_filled(dot, 4.5, Color32::WHITE);
+                paint.circle_stroke(dot, 4.5, Stroke::new(1.5, Color32::BLACK));
+                resp.on_hover_text("Drag to tint. Double-click to clear.");
+                ui.spacing_mut().slider_width = side - 4.0;
+                let was = e.grade[i][2] != 0.0;
+                let r2 = ui.add(egui::Slider::new(&mut e.grade[i][2], -100.0..=100.0).show_value(false));
+                if r2.double_clicked() {
+                    e.grade[i][2] = 0.0;
+                }
+                r2.on_hover_text(if was { "Brightness of this range (double-click to reset)" } else { "Brightness of this range" });
+            });
+        }
+    });
+    ui.add_space(6.0);
+    slider(ui, "Balance", &mut e.grade_balance, -100.0..=100.0, 1.0, 0);
+    if (e.grade.iter().any(|g| g.iter().any(|v| *v != 0.0)) || e.grade_balance != 0.0) && ui.small_button("Reset color grading").clicked() {
+        e.grade = [[0.0; 3]; 3];
+        e.grade_balance = 0.0;
+    }
+}
+
+fn hue_rgb(h: f32) -> (u8, u8, u8) {
+    let h = h.rem_euclid(360.0) / 60.0;
+    let x = 1.0 - (h % 2.0 - 1.0).abs();
+    let (r, g, b) = match h as u32 {
+        0 => (1.0, x, 0.0),
+        1 => (x, 1.0, 0.0),
+        2 => (0.0, 1.0, x),
+        3 => (0.0, x, 1.0),
+        4 => (x, 0.0, 1.0),
+        _ => (1.0, 0.0, x),
+    };
+    ((r * 235.0) as u8, (g * 235.0) as u8, (b * 235.0) as u8)
 }
 
 /// A tone curve: click to add a point, drag to move it, double-click or right-click to remove.

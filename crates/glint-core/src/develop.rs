@@ -32,6 +32,11 @@ pub struct Edit {
     pub vibrance: f32,
     pub saturation: f32,
     pub bw: bool,
+    /// Color grading for shadows, midtones and highlights: hue (0 to 360), saturation (0 to 100),
+    /// luminance (-100 to 100).
+    pub grade: [[f32; 3]; 3],
+    /// Moves the split between shadows and highlights, -100 to 100.
+    pub grade_balance: f32,
     /// Per color band: hue, saturation, luminance.
     pub hsl: [[f32; 3]; 8],
     /// Local contrast, -100 (soft) to 100 (punchy).
@@ -72,6 +77,8 @@ impl Default for Edit {
             vibrance: 0.0,
             saturation: 0.0,
             bw: false,
+            grade: [[0.0; 3]; 3],
+            grade_balance: 0.0,
             hsl: [[0.0; 3]; 8],
             clarity: 0.0,
             curves: Default::default(),
@@ -256,6 +263,9 @@ struct Plan {
     vig: f32,
     /// Tone curves as 256-entry tables: all, red, green, blue. None when all are straight.
     curves: Option<Box<[[f32; 256]; 4]>>,
+    /// Per range: red, green, blue shifts and brightness shift. None when no grading is set.
+    grade: Option<[[f32; 4]; 3]>,
+    bal: f32,
 }
 
 impl Plan {
@@ -278,6 +288,17 @@ impl Plan {
             bw: e.bw,
             hsl: hsl_on.then_some(e.hsl),
             vig: e.vignette / 100.0,
+            grade: e.grade.iter().any(|g| g[1] != 0.0 || g[2] != 0.0).then(|| {
+                let mut out = [[0.0; 4]; 3];
+                for (o, g) in out.iter_mut().zip(&e.grade) {
+                    let (r, gr, b) = hsv_to_rgb(g[0], 1.0, 1.0);
+                    let m = (r + gr + b) / 3.0;
+                    let k = g[1] / 100.0 * 0.4;
+                    *o = [(r - m) * k, (gr - m) * k, (b - m) * k, g[2] / 100.0 * 0.22];
+                }
+                out
+            }),
+            bal: e.grade_balance / 100.0 * 0.25,
             curves: e.curves.iter().any(|c| !c.is_empty()).then(|| Box::new([curve_lut(&e.curves[0]), curve_lut(&e.curves[1]), curve_lut(&e.curves[2]), curve_lut(&e.curves[3])])),
         }
     }
@@ -380,6 +401,20 @@ fn pixel(plan: &Plan, lin: &[f32; 256], enc: &[f32; ENC_N + 1], px: [u8; 3], vig
             *v = lut_at(&t[k + 1], lut_at(&t[0], *v));
         }
     }
+    if let Some(gr) = &plan.grade {
+        let l = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        let ws = 1.0 - smooth(0.2 + plan.bal, 0.6 + plan.bal, l);
+        let wh = smooth(0.4 + plan.bal, 0.8 + plan.bal, l);
+        let w = [ws, (1.0 - ws - wh).max(0.0), wh];
+        for k in 0..3 {
+            for i in 0..3 {
+                c[i] += w[k] * (gr[k][i] + gr[k][3]);
+            }
+        }
+        for v in &mut c {
+            *v = v.clamp(0.0, 1.0);
+        }
+    }
     if plan.bw {
         let mut g = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
         if let Some(h) = &plan.hsl {
@@ -413,6 +448,37 @@ fn pixel(plan: &Plan, lin: &[f32; 256], enc: &[f32; ENC_N + 1], px: [u8; 3], vig
         }
     }
     [(c[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8, (c[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8, (c[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8]
+}
+
+/// Temperature and tint (-100 to 100) that make the picture's average color neutral. Looks at
+/// the mid-brightness, not very colorful pixels, so a big blue sky or a clipped window does not
+/// fool it.
+pub fn auto_white_balance(img: &RgbaImage) -> (f32, f32) {
+    let lin = to_linear_lut();
+    let step = (img.width() as usize * img.height() as usize / 40_000).max(1);
+    let (mut r, mut g, mut b, mut n) = (0f64, 0f64, 0f64, 0f64);
+    for p in img.as_raw().chunks_exact(4).step_by(step) {
+        let (hr, hg, hb) = (p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0);
+        let l = 0.299 * hr + 0.587 * hg + 0.114 * hb;
+        let (_, s, _) = rgb_to_hsv(hr, hg, hb);
+        if !(0.08..0.92).contains(&l) || s > 0.55 || p[3] < 255 {
+            continue;
+        }
+        r += lin[p[0] as usize] as f64;
+        g += lin[p[1] as usize] as f64;
+        b += lin[p[2] as usize] as f64;
+        n += 1.0;
+    }
+    if n < 50.0 || r <= 0.0 || g <= 0.0 || b <= 0.0 {
+        return (0.0, 0.0);
+    }
+    // The gains that bring red and blue to green, in stops, then the temp and tint that make them
+    // (see Plan::new: red moves 0.55 t + 0.43 tint, blue -0.55 t + 0.43 tint).
+    let gr = (g / r).log2() as f32;
+    let gb = (g / b).log2() as f32;
+    let t = (gr - gb) / 1.1;
+    let ti = (gr + gb) / 0.86;
+    ((t * 100.0).clamp(-100.0, 100.0).round(), (ti * 100.0).clamp(-100.0, 100.0).round())
 }
 
 // ---- geometry ----------------------------------------------------------------------------------
@@ -926,5 +992,38 @@ mod timing {
         assert!(range(&up) > range(&src) && range(&down) < range(&src), "{} {} {}", range(&up), range(&src), range(&down));
         let flat = RgbaImage::from_pixel(64, 64, Rgba([120, 120, 120, 255]));
         assert_eq!(render(&flat, &Edit { clarity: 100.0, ..Default::default() }).get_pixel(30, 30)[0], 120);
+    }
+
+    #[test]
+    fn auto_white_balance_neutralizes_a_color_cast_and_leaves_neutral_alone() {
+        let neutral = RgbaImage::from_pixel(64, 64, Rgba([128, 128, 128, 255]));
+        assert_eq!(auto_white_balance(&neutral), (0.0, 0.0));
+        // A warm (orange) cast: the fix must cool it, and the result must be near neutral.
+        let warm = RgbaImage::from_pixel(64, 64, Rgba([142, 128, 114, 255]));
+        let (t, ti) = auto_white_balance(&warm);
+        assert!(t < -10.0, "{t}");
+        let fixed = render(&warm, &Edit { temp: t, tint: ti, ..Default::default() });
+        let p = fixed.get_pixel(5, 5);
+        let spread = p[0].max(p[1]).max(p[2]) as i32 - p[0].min(p[1]).min(p[2]) as i32;
+        assert!(spread < 8, "{p:?}");
+        let cold = RgbaImage::from_pixel(64, 64, Rgba([112, 128, 146, 255]));
+        assert!(auto_white_balance(&cold).0 > 10.0);
+    }
+
+    #[test]
+    fn color_grading_tints_the_chosen_range_only() {
+        let dark = RgbaImage::from_pixel(8, 8, Rgba([30, 30, 30, 255]));
+        let bright = RgbaImage::from_pixel(8, 8, Rgba([225, 225, 225, 255]));
+        let mut e = Edit::default();
+        e.grade[0] = [240.0, 80.0, 0.0]; // blue shadows
+        let (d, b) = (render(&dark, &e), render(&bright, &e));
+        let p = d.get_pixel(2, 2);
+        assert!(p[2] > p[0] + 8, "{p:?}");
+        assert_eq!(b.get_pixel(2, 2), bright.get_pixel(2, 2));
+        let mut e = Edit::default();
+        e.grade[2] = [40.0, 80.0, 0.0]; // warm highlights
+        let q = *render(&bright, &e).get_pixel(2, 2);
+        assert!(q[0] > q[2] + 5, "{q:?}");
+        assert_eq!(render(&dark, &e).get_pixel(2, 2), dark.get_pixel(2, 2));
     }
 }

@@ -1,3 +1,11 @@
+# Glint 0.7.1
+
+Auto white balance and color grading. In Basic, "Auto white balance" makes the average color
+neutral (it ignores very bright, very dark and very colorful areas) and sets Temperature and
+Tint, which you can then adjust. The new Color grading section has a wheel each for shadows,
+midtones and highlights: drag in a wheel to pick the tint (angle is the color, distance is how
+strong), use the slider under it to lighten or darken that range, and Balance moves the split.
+
 # Glint 0.7.0
 
 Tone curve and clarity. The Develop panel has a Tone curve section (all colors, or red, green and

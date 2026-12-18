@@ -46,6 +46,8 @@ pub struct Output {
 pub enum Msg {
     Failed,
     Ready(Box<Output>),
+    /// A small copy of the untouched picture (for auto white balance).
+    Sample(image::RgbaImage),
 }
 
 fn to_color(img: &image::RgbaImage) -> egui::ColorImage {
@@ -76,6 +78,8 @@ pub struct Dev {
     pub band: usize,
     /// Tone curve channel being edited: 0 all, 1 red, 2 green, 3 blue.
     pub curve_ch: usize,
+    /// Small untouched copy of the picture.
+    pub sample: Option<image::RgbaImage>,
     pub last_change: Instant,
     pub raw: bool,
     pub preset_name: String,
@@ -99,6 +103,7 @@ impl Dev {
                 let (w, h) = (proxy.width().div_ceil(2).max(1), proxy.height().div_ceil(2).max(1));
                 image::imageops::resize(&proxy, w, h, image::imageops::FilterType::Triangle)
             };
+            let _ = out_tx.send(Msg::Sample(image::DynamicImage::ImageRgba8(proxy.clone()).thumbnail(480, 480).to_rgba8()));
             let canvas_of = |e: &Edit| develop::turned_size(proxy.width(), proxy.height(), e);
             let mut before_key: Option<(Edit, bool)> = None;
             while let Ok(mut req) = req_rx.recv() {
@@ -151,6 +156,7 @@ impl Dev {
             aspect: Aspect::Free,
             band: 0,
             curve_ch: 0,
+            sample: None,
             last_change: Instant::now(),
             raw: photo.raw,
             preset_name: String::new(),
@@ -165,6 +171,7 @@ impl Dev {
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Msg::Failed => self.failed = true,
+                Msg::Sample(img) => self.sample = Some(img),
                 Msg::Ready(o) => newest = Some(o),
             }
         }
