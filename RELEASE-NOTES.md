@@ -1,4 +1,10 @@
-# Glint 0.9.1
+# Glint 0.9.2
+
+The Assistant now knows about clarity, tone-curve contrast and color grading. It can suggest, for
+example, teal shadows and warm highlights, or a little more punch from an S-curve, and you still
+approve every change before it is applied.
+
+## Glint 0.9.1
 
 The Crop and Local edits panes now match the new Develop screen: serif titles, section headings
 with Reset links, and the same compact sliders. Straighten, brush size, feather, flow and spot
