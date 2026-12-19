@@ -75,9 +75,8 @@ a private file on this computer.
 
 ### Not yet
 
-a smarter sky and
-subject finder (the current ones work from the picture itself and can guess wrong, so check Show
-mask). See [DEV-PLAN.md](DEV-PLAN.md), and [RELEASE-NOTES.md](RELEASE-NOTES.md) for every version.
+A smarter sky and subject finder (the current ones work from the picture itself and can guess
+wrong, so check Show mask). See [DEV-PLAN.md](DEV-PLAN.md), and [RELEASE-NOTES.md](RELEASE-NOTES.md) for every version.
 
 ## Build
 
