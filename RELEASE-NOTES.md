@@ -1,4 +1,20 @@
-# Glint 0.33.0
+# Glint 0.34.0
+
+- **Map view.** Press **M**, or the pin button at the right of the bar above the grid, to see the
+  photos you are looking at on a world map. Photos that have a place (most phone photos) show as
+  pins; photos close together group into one pin with a count.
+- **Click a pin** to select its photos and see them in a strip at the bottom; **double-click** one
+  to open it. Scroll to zoom, drag to move, double-click the map to zoom in, **Show all** to zoom
+  back to where your photos are. Esc or the arrow goes back to the grid.
+- **It works offline.** Countries and coastlines are drawn by Glint from outlines stored inside the
+  app (Natural Earth, public domain), with degree lines for orientation. Nothing is downloaded and
+  nothing about where you took photos leaves your computer.
+- The map follows the grid's filters, so a rating filter or an album shows just those photos.
+- No street names or city labels (that would need an online map), and Antarctica is not drawn. Photos
+  at exactly 0°, 0° are treated as having no place, since that is what cameras write when they
+  have no GPS signal.
+
+## Glint 0.33.0
 
 - **Better noise reduction.** The Noise reduction slider now compares small patches of the
   picture and averages only places that look alike, so grain in skies and walls calms down while

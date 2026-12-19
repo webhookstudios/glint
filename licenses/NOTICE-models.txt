@@ -10,3 +10,7 @@ Sky finder: SkyWater-Seg (SegFormer MiT-B2 fine-tuned for sky, water and people)
 under the MIT license at https://huggingface.co/Realcat/skywater_seg . It was trained on the
 ADE20K data set, which has its own terms for research use; check them if you plan to use Glint
 commercially. Downloaded only when the user asks, checked against a fixed SHA-256 fingerprint.
+
+Map outlines: Natural Earth (public domain), 110m admin-0 countries,
+https://www.naturalearthdata.com . Stored in compact form in crates/glint-core/data/world.bin and
+drawn offline by the Map view.

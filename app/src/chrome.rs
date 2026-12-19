@@ -255,6 +255,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Soft proof (see it as a printer would)", "Y (while editing)"),
         ("Compare two to four selected photos", "C"),
         ("Survey: see up to 24 selected photos at once", "N"),
+        ("Show the photos on a map", "M"),
         ("Make a virtual copy", "Ctrl+'"),
         ("Stack the selected photos, or unstack", "Ctrl+G, Ctrl+Shift+G"),
         ("Undo or redo a paste, sync or reset on several photos", "Ctrl+Alt+Z, Ctrl+Alt+Shift+Z"),

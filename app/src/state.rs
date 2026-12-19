@@ -55,6 +55,8 @@ pub enum Action {
     OpenCompare,
     /// Every selected photo whole on one screen.
     OpenSurvey,
+    OpenMap,
+    CloseMap,
     CloseCompare,
     /// Pick this photo of the compared ones and reject the rest.
     KeepOnly(i64),
@@ -211,6 +213,7 @@ pub struct Studio {
     pub toast: Option<Toast>,
     /// Photos in each stack (top photo id to count), counting ones hidden by a closed stack.
     pub compare: Option<crate::compare::CompareView>,
+    pub map: Option<crate::map::MapView>,
     pub stack_sizes: HashMap<i64, usize>,
     /// Stacks shown open. The others show only their top photo.
     pub open_stacks: HashSet<i64>,
@@ -285,6 +288,7 @@ impl Studio {
             sync: None,
             toast: None,
             compare: None,
+            map: None,
             stack_sizes: HashMap::new(),
             open_stacks: HashSet::new(),
             undo_steps: Vec::new(),
@@ -1082,6 +1086,7 @@ impl Studio {
             }
             Action::SetScope(s) => self.set_scope(s),
             Action::Open(id) => {
+                self.map = None;
                 self.select_only(id);
                 self.viewer = Some(id);
                 self.scroll_to = Some(id);
@@ -1108,6 +1113,7 @@ impl Studio {
                 self.say("This photo's file is missing, so it cannot be edited. Its settings are kept");
             }
             Action::Develop(id) => {
+                self.map = None;
                 self.select_only(id);
                 self.viewer = Some(id);
                 self.scroll_to = Some(id);
@@ -1346,6 +1352,7 @@ impl Studio {
                     self.dev = None;
                     self.viewer = None;
                     self.select_only(ids[0]);
+                    self.map = None;
                     self.compare = Some(crate::compare::CompareView::new(ids));
                 }
             }
@@ -1362,7 +1369,20 @@ impl Studio {
                     self.dev = None;
                     self.viewer = None;
                     self.select_only(ids[0]);
+                    self.map = None;
                     self.compare = Some(crate::compare::CompareView::survey(ids));
+                }
+            }
+            Action::OpenMap => {
+                self.save_dev(true);
+                self.dev = None;
+                self.viewer = None;
+                self.compare = None;
+                self.map = Some(crate::map::MapView::new());
+            }
+            Action::CloseMap => {
+                if self.map.take().is_some() {
+                    self.scroll_to = self.active;
                 }
             }
             Action::CloseCompare => {

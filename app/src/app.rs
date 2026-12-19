@@ -143,6 +143,9 @@ impl GlintApp {
             if i.key_pressed(Key::C) && s.dev.is_none() && s.viewer.is_none() && s.compare.is_none() {
                 acts.push(Action::OpenCompare);
             }
+            if i.key_pressed(Key::M) && s.dev.is_none() && s.viewer.is_none() && s.compare.is_none() {
+                acts.push(if s.map.is_some() { Action::CloseMap } else { Action::OpenMap });
+            }
             if i.key_pressed(Key::N) && s.dev.is_none() && s.viewer.is_none() && s.compare.is_none() {
                 acts.push(Action::OpenSurvey);
             }
@@ -166,7 +169,7 @@ impl GlintApp {
             if i.key_pressed(Key::Delete) {
                 acts.push(Action::AskRemove);
             }
-            if s.compare.is_some() {
+            if s.compare.is_some() || s.map.is_some() {
                 // Arrow keys and Enter belong to the grid and the single view, not here.
             } else if s.viewer.is_some() {
                 if i.key_pressed(Key::ArrowLeft) {
@@ -229,6 +232,8 @@ impl GlintApp {
                         d.local_mode = false;
                     }
                 }
+            } else if s.map.is_some() {
+                acts.push(Action::CloseMap);
             } else if s.compare.is_some() {
                 acts.push(Action::CloseCompare);
             } else if s.dev.is_some() {
@@ -311,7 +316,9 @@ impl eframe::App for GlintApp {
                 .show(ui, |ui| info::show(ui, &mut self.studio));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.view_bg)).show(ui, |ui| {
-            if self.studio.compare.is_some() {
+            if self.studio.map.is_some() {
+                crate::map::show(ui, &mut self.studio);
+            } else if self.studio.compare.is_some() {
                 crate::compare::show(ui, &mut self.studio);
             } else if self.studio.viewer.is_some() {
                 viewer::show(ui, &mut self.studio);

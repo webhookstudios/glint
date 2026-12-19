@@ -215,6 +215,9 @@ pub fn show_filter_bar(ui: &mut Ui, s: &mut Studio) {
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let resp = kit::icon_button(ui, icons::ARROWS_DOWN_UP, "Sort");
+            if kit::icon_button(ui, icons::MAP_PIN_AREA, "Show the photos on a map (M)").clicked() {
+                s.actions.push(Action::OpenMap);
+            }
             egui::Popup::menu(&resp).show(|ui| {
                 for (sort, label) in [(Sort::Newest, "Newest first"), (Sort::Oldest, "Oldest first"), (Sort::Name, "Name"), (Sort::Rating, "Rating")] {
                     if ui.selectable_label(s.filter.sort == sort, label).clicked() {

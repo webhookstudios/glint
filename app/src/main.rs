@@ -14,6 +14,7 @@ mod info;
 mod library;
 mod local_ui;
 mod loader;
+mod map;
 mod state;
 #[cfg(test)]
 mod snapshot;
