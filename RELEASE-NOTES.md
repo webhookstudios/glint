@@ -1,4 +1,12 @@
-# Glint 0.36.0
+# Glint 0.36.1
+
+- **Shorter People list.** The ⋯ menu next to People now has **Unnamed groups: show those in at least**
+  1, 2, 3, 5, 10, 20 or 50 photos. Pick a bigger number and the many small groups drop out of the
+  list. The default is 2 (as before, groups seen in one photo are tucked away). People you have
+  named always stay in the list, and the small groups are still there if you lower the number again.
+  This replaces the "Show faces seen in one photo" checkbox.
+
+## Glint 0.36.0
 
 - **Hide a person from the right-click menu.** Right-click a group in People and choose **Hide this
   person** (it was worded "Not a person, or hide" before). Hidden groups stay out of the list; show

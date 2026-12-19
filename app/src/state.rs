@@ -95,6 +95,7 @@ pub enum Action {
     AskForgetFaces,
     ForgetFaces,
     SetPeopleSort(String),
+    SetPeopleMin(u32),
     RemoveModel(usize),
     CancelModel,
     /// Look in this folder for new photos from now on (and bring in what is there).
@@ -1405,6 +1406,10 @@ impl Studio {
             Action::NotThisPerson(photo, person) => {
                 self.catalog.not_this_person(photo, person);
                 self.refresh();
+            }
+            Action::SetPeopleMin(n) => {
+                self.settings.people_min = n;
+                self.settings.save(&self.paths.config);
             }
             Action::SetPeopleSort(how) => {
                 self.settings.people_sort = how;

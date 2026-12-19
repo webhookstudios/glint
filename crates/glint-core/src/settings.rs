@@ -64,6 +64,8 @@ pub struct Settings {
     pub watched: Vec<String>,
     /// How the People list is ordered: "photos" (most first) or "name".
     pub people_sort: String,
+    /// Unnamed groups with fewer photos than this are left out of the People list.
+    pub people_min: u32,
     pub assistant_open: bool,
     /// "claude" or a preset id from the assistant.
     pub assistant_provider: String,
@@ -92,6 +94,7 @@ impl Default for Settings {
             proof: "srgb".into(),
             watched: Vec::new(),
             people_sort: "photos".into(),
+            people_min: 2,
             assistant_open: false,
             assistant_provider: "claude".into(),
             assistant_model: String::new(),

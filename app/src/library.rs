@@ -187,7 +187,15 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
                         }
                     }
                     ui.separator();
-                    ui.checkbox(&mut s.show_single_faces, "Show faces seen in one photo");
+                    ui.separator();
+                    ui.label(RichText::new("Unnamed groups: show those in at least").small().color(p.muted));
+                    for n in [1u32, 2, 3, 5, 10, 20, 50] {
+                        let label = if n == 1 { "1 photo (all)".to_string() } else { format!("{n} photos") };
+                        if ui.radio(s.settings.people_min == n, label).clicked() {
+                            s.actions.push(Action::SetPeopleMin(n));
+                        }
+                    }
+                    ui.separator();
                     ui.checkbox(&mut s.show_hidden_faces, "Show hidden groups");
                     ui.separator();
                     if ui.button("Forget all faces and names…").clicked() {
@@ -226,7 +234,7 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
     let shown: Vec<glint_core::faces::Person> = s
         .people
         .iter()
-        .filter(|x| (!x.hidden || s.show_hidden_faces) && (!x.name.is_empty() || x.photos > 1 || s.show_single_faces || x.hidden))
+        .filter(|x| (!x.hidden || s.show_hidden_faces) && is_listed(x, s.settings.people_min))
         .cloned()
         .collect();
     let mut shown = shown;
@@ -315,6 +323,12 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
 
 /// Puts people in the order chosen: "name" lists the named A to Z and then the unnamed, anything
 /// else lists the most photos first.
+/// Whether a group belongs in the list: named people and hidden ones (when those are being shown)
+/// always do; unnamed groups need at least `min` photos.
+fn is_listed(p: &glint_core::faces::Person, min: u32) -> bool {
+    !p.name.is_empty() || p.hidden || p.photos >= min as i64
+}
+
 fn order_people(list: &mut [glint_core::faces::Person], how: &str) {
     if how == "name" {
         list.sort_by(|a, b| a.name.is_empty().cmp(&b.name.is_empty()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then(b.photos.cmp(&a.photos)));
@@ -786,6 +800,14 @@ fn empty(ui: &mut Ui, s: &mut Studio) {
 #[cfg(test)]
 mod people_tests {
     use super::*;
+
+    #[test]
+    fn small_unnamed_groups_can_be_left_out_but_named_ones_stay() {
+        let p = |name: &str, photos| glint_core::faces::Person { id: 1, name: name.into(), hidden: false, photos, avatar: Vec::new() };
+        assert!(is_listed(&p("", 1), 1) && !is_listed(&p("", 1), 2));
+        assert!(is_listed(&p("", 5), 5) && !is_listed(&p("", 4), 5));
+        assert!(is_listed(&p("Sam", 1), 50), "someone you named is never filtered out");
+    }
 
     #[test]
     fn people_can_be_listed_by_photos_or_by_name() {
