@@ -47,6 +47,9 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         }
         if s.missing.contains(&photo.id) {
             ui.label(RichText::new(format!("{}  The file is missing: {}", icons::WARNING, photo.path)).small().color(egui::Color32::from_rgb(0xD9, 0x5A, 0x52)));
+            if ui.button(format!("{}  Locate…", icons::MAGNIFYING_GLASS)).on_hover_text("Point this photo at its file in the new place").clicked() {
+                s.actions.push(Action::Locate(photo.id));
+            }
         }
         if let Some(top) = photo.stack {
             let n = s.stack_sizes.get(&top).copied().unwrap_or(0);

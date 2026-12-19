@@ -1728,6 +1728,58 @@ mod tests {
     }
 
     #[test]
+    fn locating_one_moved_photo_finds_the_rest_of_its_folder_and_keeps_ratings_and_edits() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-locate", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for n in ["a", "b", "c"] {
+            image::RgbImage::from_fn(40, 30, |x, y| image::Rgb([x as u8, y as u8, 9])).save(root.join(format!("photos/{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        let by = |s: &Studio, n: &str| s.photos.iter().find(|p| p.name == n).unwrap().id;
+        let b = by(&s, "b.png");
+        s.select_only(b);
+        s.apply_action(&ctx, Action::Rate(4));
+        s.store_edit(&[b], &Edit { exposure: 0.8, ..Default::default() });
+        // The whole folder moves, and one photo is pointed at its new place.
+        std::fs::rename(root.join("photos"), root.join("moved")).unwrap();
+        s.apply_action(&ctx, Action::CheckMissing);
+        for _ in 0..300 {
+            s.poll_missing(&ctx);
+            if s.missing.len() == 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(s.missing.len(), 3);
+        s.relink(b, &root.join("moved/b.png"));
+        assert!(s.toast.as_ref().is_some_and(|t| t.text.contains("3 photos")), "{:?}", s.toast.as_ref().map(|t| &t.text));
+        for _ in 0..300 {
+            s.poll_missing(&ctx);
+            if s.missing.is_empty() && s.missing_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(s.missing.is_empty());
+        let nb = s.photo(b).unwrap();
+        assert!(nb.path.ends_with("moved/b.png") && nb.folder.ends_with("moved"));
+        assert_eq!((nb.rating, nb.edit.as_ref().map(|e| e.exposure)), (4, Some(0.8)));
+        assert!(s.photos.iter().all(|p| p.path.contains("/moved/")));
+        // A file that is already another photo in Glint is refused.
+        std::fs::copy(root.join("moved/a.png"), root.join("moved/z.png")).unwrap();
+        glint_core::import::import_path(&s.paths.catalog_file(), &root.join("moved/z.png"), &AtomicBool::new(false), |_| {}).unwrap();
+        s.refresh();
+        let a = by(&s, "a.png");
+        s.relink(a, &root.join("moved/z.png"));
+        assert!(s.toast.as_ref().is_some_and(|t| t.text.contains("already")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_survey_shows_many_photos_and_lets_you_take_some_out() {
         let root = std::env::temp_dir().join(format!("glint-test-{}-survey", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

@@ -506,6 +506,10 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
         s.actions.push(Action::AutoStack);
         ui.close();
     }
+    if s.missing.contains(&photo.id) && ui.button(format!("{}  Locate…", icons::MAGNIFYING_GLASS)).on_hover_text("Point this photo at its file in the new place. Other missing photos from the same folder are found too").clicked() {
+        s.actions.push(Action::Locate(photo.id));
+        ui.close();
+    }
     if ui.button(format!("{}  Make virtual copy", icons::COPY_SIMPLE)).on_hover_text("Another version of the same file with its own settings (Ctrl+')").clicked() {
         s.actions.push(Action::MakeCopy);
         ui.close();

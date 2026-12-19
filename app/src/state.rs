@@ -84,6 +84,8 @@ pub enum Action {
     PickWatch,
     /// Look for photos whose files are gone.
     CheckMissing,
+    /// Point a missing photo at its file in its new place.
+    Locate(i64),
     /// Ask before removing every photo whose file is gone.
     AskRemoveMissing,
     StartReplace,
@@ -99,6 +101,7 @@ pub enum Pick {
     ExportDir,
     Profile,
     Watch,
+    Locate,
 }
 
 pub enum Dialog {
@@ -199,9 +202,11 @@ pub struct Studio {
     pub confirm_remove: Option<Vec<i64>>,
     /// Photos whose file could not be found at the last look.
     pub missing: HashSet<i64>,
-    missing_job: Option<Receiver<HashSet<i64>>>,
+    pub(crate) missing_job: Option<Receiver<HashSet<i64>>>,
     /// Say what the next look finds, even when nothing changed (the user asked for it).
     missing_say: bool,
+    /// The missing photo a file dialog is being asked about.
+    locate_for: Option<i64>,
     missing_due: Instant,
     /// A look at the watched folders that is running, and when the next one is due.
     watch_job: Option<Receiver<Result<usize, String>>>,
@@ -268,6 +273,7 @@ impl Studio {
             missing: HashSet::new(),
             missing_job: None,
             missing_say: false,
+            locate_for: None,
             missing_due: Instant::now(),
             watch_job: None,
             watch_due: Instant::now(),
@@ -556,6 +562,7 @@ impl Studio {
                 Pick::ImportFiles => d.set_title("Choose photos").add_filter("Photos", &glint_core::PICTURE_EXTS.iter().chain(glint_core::RAW_EXTS).copied().collect::<Vec<_>>()).pick_files().unwrap_or_default(),
                 Pick::ExportDir => d.set_title("Save exported photos to").pick_folder().into_iter().collect(),
                 Pick::Watch => d.set_title("Watch a folder for new photos").pick_folder().into_iter().collect(),
+                Pick::Locate => d.set_title("Where is this photo now?").add_filter("Photos", &glint_core::PICTURE_EXTS.iter().chain(glint_core::RAW_EXTS).copied().collect::<Vec<_>>()).pick_file().into_iter().collect(),
                 Pick::Profile => d.set_title("Choose a color profile").add_filter("Color profiles", &["icc", "icm"]).pick_file().into_iter().collect(),
             };
             let _ = tx.send(got);
@@ -585,6 +592,11 @@ impl Studio {
                     self.settings.export.dir = f.to_string_lossy().into();
                 }
             }
+            Pick::Locate => {
+                if let (Some(f), Some(id)) = (got.into_iter().next(), self.locate_for.take()) {
+                    self.relink(id, &f);
+                }
+            }
             Pick::Watch => {
                 if let Some(f) = got.into_iter().next() {
                     self.apply_action(ctx, Action::WatchFolder(f.to_string_lossy().into()));
@@ -608,6 +620,53 @@ impl Studio {
             let p = self.queued_imports.remove(0);
             self.start_import(ctx, p);
         }
+    }
+
+    /// Points a missing photo (and its virtual copies) at the file `new`. Other missing photos
+    /// that were in the same folder are looked for, by name, in the new folder too.
+    pub(crate) fn relink(&mut self, id: i64, new: &Path) {
+        let Some(old) = self.photo(id).map(|p| p.path.clone()) else { return };
+        let Some(p) = import::read_photo(new, 0) else {
+            self.say("Glint could not read that file as a photo");
+            return;
+        };
+        if !self.catalog.relink(&old, &p) {
+            self.say("That file is already in Glint as another photo");
+            return;
+        }
+        let mut found = 1;
+        let (old_dir, new_dir) = (Path::new(&old).parent().map(Path::to_path_buf), new.parent().map(Path::to_path_buf));
+        if let (Some(od), Some(nd)) = (old_dir, new_dir)
+            && od != nd
+        {
+            let gone: HashSet<String> = self.catalog.all_files().into_iter().filter(|(i, _)| self.missing.contains(i)).map(|(_, p)| p).collect();
+            for path in gone {
+                let path = PathBuf::from(path);
+                if path.parent() != Some(od.as_path()) {
+                    continue;
+                }
+                let Some(name) = path.file_name() else { continue };
+                let cand = nd.join(name);
+                if cand.is_file()
+                    && let Some(q) = import::read_photo(&cand, 0)
+                    && self.catalog.relink(&path.to_string_lossy(), &q)
+                {
+                    found += 1;
+                }
+            }
+        }
+        // Everything that showed the old file draws again, and the missing list is made anew.
+        let ids: Vec<i64> = self.catalog.ids_at_path(&p.path);
+        for i in &ids {
+            if let Some(q) = self.catalog.photo(*i) {
+                glint_core::thumbs::forget_thumb(&self.paths.cache, &q);
+            }
+        }
+        self.loader.forget(&ids);
+        self.missing_due = Instant::now();
+        self.missing.retain(|i| !ids.contains(i));
+        self.refresh();
+        self.say(if found > 1 { format!("Found {} in the new place", plural(found, "photo", "photos")) } else { "Found it. The photo keeps its rating and settings".to_string() });
     }
 
     /// Looks (in the background) for photos whose files are gone: when Glint starts, then once a
@@ -1090,6 +1149,12 @@ impl Studio {
             }
             Action::ChooseProfile => self.pick(ctx, Pick::Profile),
             Action::PickWatch => self.pick(ctx, Pick::Watch),
+            Action::Locate(id) => {
+                if self.picker.is_none() {
+                    self.locate_for = Some(id);
+                    self.pick(ctx, Pick::Locate);
+                }
+            }
             Action::CheckMissing => {
                 self.missing_due = Instant::now();
                 self.missing_say = true;

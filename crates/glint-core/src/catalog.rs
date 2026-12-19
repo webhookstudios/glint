@@ -326,6 +326,20 @@ impl Catalog {
         self.db.query_row(&format!("SELECT {COLS} FROM photos WHERE id=?1"), [id], row_to_photo).ok()
     }
 
+    /// Points every entry that shows `old` at another file (details of the new file are
+    /// taken from `p`). False when that file is already in the catalog under another entry.
+    pub fn relink(&self, old: &str, p: &Photo) -> bool {
+        if old != p.path && self.has_path(&p.path) {
+            return false;
+        }
+        self.db
+            .execute(
+                "UPDATE photos SET path=?2, folder=?3, name=?4, ext=?5, size=?6, mtime=?7, width=?8, height=?9, orientation=?10, raw=?11 WHERE path=?1",
+                params![old, p.path, p.folder, p.name, p.ext, p.size, p.mtime, p.width, p.height, p.orientation, p.raw],
+            )
+            .is_ok()
+    }
+
     /// Every entry's id and file path (virtual copies included).
     pub fn all_files(&self) -> Vec<(i64, String)> {
         let Ok(mut st) = self.db.prepare("SELECT id, path FROM photos") else { return Vec::new() };

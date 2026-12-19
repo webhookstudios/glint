@@ -1,4 +1,14 @@
-# Glint 0.27.0
+# Glint 0.28.0
+
+- **Locate…** for missing photos. Right-click a missing photo (or use the button in the details
+  panel), choose **Locate…**, and pick the file where it is now. The photo keeps its rating,
+  flag, label, settings, snapshots, albums and virtual copies, and points at the new file.
+- **Moved a whole folder?** Locate one photo and Glint looks for the other missing photos from
+  the same old folder, by file name, in the new folder, and reconnects them all at once.
+- A file that is already in Glint as another photo is refused, so two entries never fight over
+  one file.
+
+## Glint 0.27.0
 
 - **Missing files are marked.** When a photo's file has been moved, renamed or deleted outside
   Glint, its picture is dimmed with a red **Missing** tag, and the details panel says so. Glint
