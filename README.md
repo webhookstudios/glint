@@ -4,33 +4,73 @@ Sort, fix and finish your photos. A photo library and editor for Windows, Mac an
 the Sedge family of apps by webhookstudios.
 
 Your originals are never changed. Glint keeps its own list of your photos, with ratings, picks,
-color labels and albums, in a small catalog file.
+color labels, albums and every edit, in a small catalog file. Edits are settings, not new files,
+so you can always go back.
 
-## What works today (0.4)
+## What works today (0.20)
+
+### Library
 
 - Bring in a folder (or single photos); drop folders onto the window, or pass them on the
   command line: `glint ~/Pictures/Trip`
-- Library sorted by date with month headings, plus views by year, folder, album and last import
+- Photos sorted by date with month headings, plus views by year, folder, album and last import
 - Fast search by name, camera, lens or folder
 - 1–5 stars, pick and reject, five color labels; filter by any of them
 - Albums, with Add to album from the right-click menu
+- **Stacks:** group a burst or a few tries at one shot under a single thumbnail (Ctrl+G), or let
+  **Stack bursts** find shots taken within 2 seconds of each other
+- **Virtual copies:** another version of a photo (black and white, a different crop) without a
+  second file (Ctrl+')
+- **Compare:** select two to four photos and press C to see them side by side, zoomed and moved
+  together, then **Keep only this** to pick one and reject the rest
 - A single-photo view with arrow-key browsing, and a details panel (camera, lens, exposure, size)
 - JPEG, PNG, WebP, TIFF, BMP, GIF, **HEIC** (phone photos) and **camera RAW** (CR2, NEF, ARW, DNG,
   RAF and many more). RAW files browse with the camera's own JPEG for speed; editing develops the
-  real RAW data (about half a second the first time, then kept) and starts from a brightened neutral look.
+  real RAW data (about half a second the first time, then kept) with a gentle tone curve that keeps
+  detail in skies and bright areas.
 - Sedge themes, light and dark
-- **Develop** (press D, or the sliders button): temperature, tint, exposure, contrast, highlights,
-  shadows, whites, blacks, vibrance, saturation, black and white, an eight-color mixer, sharpening,
-  noise reduction and vignette, with a live histogram
-- Crop with shape presets, straighten, turn and mirror; before / split / after view
-- Undo and redo, presets (six built in, save your own), copy and paste settings between photos
-- Edits are saved with the photo in Glint and shown in the grid; originals stay untouched
 
-- **Local edits** (press M, or the brush button): brush, linear, radial, sky, subject, brightness-range and color-range masks, each with its own
-  exposure, contrast, highlights, shadows, whites, blacks, temperature, tint, vibrance and saturation; invert, show the
-  mask, switch off. **Spot removal** heals or clones round patches, with a movable source.
+### Develop (press D, or the sliders button)
 
-Tone curve and export come next, see [DEV-PLAN.md](DEV-PLAN.md).
+- **Edit:** temperature and tint (with auto white balance and an eyedropper), exposure, contrast,
+  highlights, shadows, whites, blacks, auto tone, vibrance, saturation, black and white, an
+  eight-color mixer, tone curve (all colors or red, green, blue), three-way color grading,
+  clarity, sharpening, noise reduction, remove halos, vignette, and a live histogram
+- **Crop:** shape presets, straighten, turn and mirror, **perspective** (with auto straighten) and
+  **lens fixes** (distortion and color fringing)
+- **Local edits** (M): brush, linear, radial, sky, subject, brightness-range and color-range masks,
+  each with its own tone and color sliders; invert, show the mask. **Spot removal** heals or clones
+  round patches, with a movable source.
+- Before / split / after view, zoom and move, a clipping warning (J), and a filmstrip to jump to
+  another photo
+- Undo and redo, a **History** list you can click through, and named **snapshots** of a photo's
+  whole look
+- Presets (six built in, save your own); copy and paste settings, with a chooser for which groups
+- **Sync settings** (Ctrl+Shift+S): put one photo's settings on many, and optionally even out
+  brightness across them
+- Undo for changes to many photos (paste, sync, reset, Assistant): Ctrl+Z in the library, or
+  Ctrl+Alt+Z anywhere
+
+### Export
+
+- JPEG, PNG, lossless WebP or TIFF at full size, a long edge or a percent, with optional
+  sharpening and a text watermark; contact sheets on Letter, A4 or square pages
+- Exported JPEGs keep camera, lens, exposure and date; location only if you ask for it
+- Runs in the background with a progress bar; files are never overwritten
+
+### Assistant (Ctrl+J)
+
+Ask in plain words to pick the best photo of a series, rate or label a selection, build an album,
+or edit a picture ("a deeper blue sky", "brighten the subject"). It proposes changes and nothing
+happens until you press Apply. Works with Claude, ChatGPT, Gemini, Kimi, any chat-completions
+address, or a local model through Ollama, where nothing leaves your computer. API keys are kept in
+a private file on this computer.
+
+### Not yet
+
+Soft proofing, EXIF in non-JPEG exports, watching folders for new files, and a smarter sky and
+subject finder (the current ones work from the picture itself and can guess wrong, so check Show
+mask). See [DEV-PLAN.md](DEV-PLAN.md), and [RELEASE-NOTES.md](RELEASE-NOTES.md) for every version.
 
 ## Build
 
@@ -38,14 +78,17 @@ Tone curve and export come next, see [DEV-PLAN.md](DEV-PLAN.md).
 cargo run -p glint --release
 cargo test --workspace
 glint --self-check
+./install-local.sh        # build and install to ~/.local/bin
 ```
 
 `GLINT_PROFILE_DIR=/some/folder` keeps the catalog, thumbnails and settings in that folder.
 
 ## Layout
 
-- `crates/glint-core`: catalog (SQLite), import, EXIF, thumbnails. No UI.
+- `crates/glint-core`: catalog (SQLite), import, EXIF, thumbnails, the develop pipeline, export,
+  assistant. No UI.
 - `crates/sedge-kit`: the shared Sedge look.
 - `app/`: the window.
+- `tools/render-icon`: draws the app icon.
 
 MIT license. Third-party license texts are in `licenses/`. Reads camera RAW with `craft-raw` and uses LightCraft's camera colour tables (both MIT or Apache-2.0; see `licenses/NOTICE-camera-colour.txt`), and reads HEIC with `heic-decoder` (MIT or Apache-2.0).
