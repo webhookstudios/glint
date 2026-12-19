@@ -8,7 +8,7 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.31)
+## What works today (0.32)
 
 ### Library
 

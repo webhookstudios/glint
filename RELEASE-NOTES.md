@@ -1,4 +1,16 @@
-# Glint 0.31.0
+# Glint 0.32.0
+
+- **Subject finds people more exactly.** With the sky model downloaded (it also recognizes
+  people), a Subject mask outlines the people in a picture, not nearby buildings or furniture.
+  In a group photo in front of a castle the mask is just the people; for a portrait it is the
+  person's outline.
+- When people are small in the picture, the mask takes them and whatever else stands out, like a
+  dog beside them. With the subject model too, both are used; with either one alone, that one is
+  used. With neither, Subject works as before.
+- Nothing new to download: this uses the models from 0.30 and 0.31, found under **Picture
+  models** in the main menu.
+
+## Glint 0.31.0
 
 - **A sky model for the Sky mask.** A second optional download (99 MB) finds the sky much more
   exactly: skylines around trees and roofs come out clean, and indoor photos with bright walls

@@ -538,16 +538,47 @@ fn sky_from_model(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Opt
 
 /// The subject as the downloaded model sees it, when it is installed.
 fn subject_from_model(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Option<Raster> {
-    let probs = crate::ai::subject_map(img)?;
-    let side = crate::ai::side();
     let full = Small::new(img, 768);
     // More sensitive takes in more: the cut-off moves down as sensitivity goes up.
-    let t = sensitivity.clamp(0.0, 1.0);
-    let mid = 0.62 - 0.4 * t;
-    let soft: Vec<f32> = probs.iter().map(|p| smooth(mid - 0.2, mid + 0.2, *p)).collect();
-    let rough = resize_v(&soft, side, side, full.w, full.h);
-    Some(finish_subject(&full, rough, feather_amount))
+    let mid = 0.62 - 0.4 * sensitivity.clamp(0.0, 1.0);
+    let soften = |v: &[f32]| -> Vec<f32> { v.iter().map(|p| smooth(mid - 0.2, mid + 0.2, *p)).collect() };
+    // With the scene model installed, people in the picture are the subject: it outlines them
+    // far better than a general finder (which also takes in nearby buildings and furniture).
+    if let Some(sc) = crate::ai::installed(&crate::ai::SCENE).then(|| crate::ai::scene(img)).flatten() {
+        let share = people_share(sc.person());
+        if share > BIG_PEOPLE {
+            return Some(finish_subject(&full, resize_v(&soften(sc.person()), sc.w, sc.h, full.w, full.h), feather_amount));
+        }
+        if share > SOME_PEOPLE
+            && let Some(general) = crate::ai::subject_map(img)
+        {
+            // People are small in the picture: they and whatever else stands out (a dog, a bike).
+            let side = crate::ai::side();
+            let person = resize_v(&soften(sc.person()), sc.w, sc.h, side, side);
+            let both: Vec<f32> = soften(&general).iter().zip(&person).map(|(a, b)| a.max(*b)).collect();
+            return Some(finish_subject(&full, resize_v(&both, side, side, full.w, full.h), feather_amount));
+        }
+        if share > SOME_PEOPLE {
+            return Some(finish_subject(&full, resize_v(&soften(sc.person()), sc.w, sc.h, full.w, full.h), feather_amount));
+        }
+    }
+    let probs = crate::ai::subject_map(img)?;
+    let side = crate::ai::side();
+    Some(finish_subject(&full, resize_v(&soften(&probs), side, side, full.w, full.h), feather_amount))
 }
+
+/// How much of the picture is clearly a person, 0 to 1.
+fn people_share(person: &[f32]) -> f32 {
+    if person.is_empty() {
+        return 0.0;
+    }
+    person.iter().filter(|p| **p > 0.5).count() as f32 / person.len() as f32
+}
+
+/// Above this share of the picture, people alone are the subject (portraits, groups).
+const BIG_PEOPLE: f32 = 0.15;
+/// Above this, people count but other things that stand out may be the subject too.
+const SOME_PEOPLE: f32 = 0.02;
 
 #[cfg(test)]
 mod tests {
@@ -591,6 +622,19 @@ mod tests {
         let ground = RgbaImage::from_pixel(200, 120, Rgba([70, 100, 50, 255]));
         let r = sky(&ground, 0.5, 0.2);
         assert!(r.v.iter().all(|v| *v < 0.05));
+    }
+
+    #[test]
+    fn people_count_only_when_they_fill_a_real_part_of_the_picture() {
+        let mut v = vec![0.0f32; 1000];
+        assert!(people_share(&v) < SOME_PEOPLE);
+        v[..10].iter_mut().for_each(|x| *x = 0.9);
+        assert!(people_share(&v) < SOME_PEOPLE, "a speck is not a person");
+        v[..60].iter_mut().for_each(|x| *x = 0.9);
+        assert!(people_share(&v) > SOME_PEOPLE && people_share(&v) < BIG_PEOPLE);
+        v[..300].iter_mut().for_each(|x| *x = 0.9);
+        assert!(people_share(&v) > BIG_PEOPLE);
+        assert_eq!(people_share(&[]), 0.0);
     }
 
     #[test]
