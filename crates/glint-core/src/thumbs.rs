@@ -21,6 +21,11 @@ pub fn thumb_file(cache: &Path, id: i64, stamp: u32) -> PathBuf {
     cache.join(format!("{:03}", id / 1000)).join(format!("{id}-{stamp:08x}.jpg"))
 }
 
+/// Deletes the saved thumbnail a photo has right now, so it is drawn again.
+pub fn forget_thumb(cache: &Path, p: &Photo) {
+    let _ = std::fs::remove_file(thumb_file(cache, p.id, stamp_of(p)));
+}
+
 fn stamp_of(p: &Photo) -> u32 {
     // RAW pictures are developed differently since 0.11, so their old pictures are not reused.
     p.edit.as_ref().map(|e| e.stamp()).unwrap_or(0) ^ if p.raw { 0x0b11_0001 } else { 0 }

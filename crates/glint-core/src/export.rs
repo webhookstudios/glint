@@ -302,6 +302,68 @@ fn write_finished(img: RgbaImage, stem: &str, s: &ExportSettings, from: Option<&
     Ok(path)
 }
 
+fn own_format(p: &Photo) -> Option<Format> {
+    if p.raw || heic::is_heic_ext(&p.ext) {
+        return None;
+    }
+    match p.ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => Some(Format::Jpeg),
+        "png" => Some(Format::Png),
+        "webp" => Some(Format::WebP),
+        "tif" | "tiff" => Some(Format::Tiff),
+        _ => None,
+    }
+}
+
+/// Writes the edited picture over the photo's own file, in the same format and at full size.
+/// The old file is first copied into `backup_dir`. Camera RAW, HEIC and other formats Glint
+/// cannot write are refused. Returns the file's path.
+pub fn replace_original(p: &Photo, backup_dir: &Path) -> Result<PathBuf, String> {
+    let format = own_format(p).ok_or_else(|| format!("{} is a {} file, which Glint cannot save over", p.name, p.ext.to_uppercase()))?;
+    if p.edit.as_ref().is_none_or(|e| e.is_default()) && p.orientation <= 1 {
+        return Err(format!("{} has no changes to save", p.name));
+    }
+    let path = Path::new(&p.path);
+    let img = render_full(p).ok_or_else(|| format!("Could not read {}", p.name))?;
+    // Keep the old file first.
+    let stem = path.file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| "photo".into());
+    let kept = claim_path(backup_dir, &stem, &p.ext.to_ascii_lowercase()).map_err(|e| format!("Could not keep a copy of {}: {e}", p.name))?;
+    if let Err(e) = std::fs::copy(path, &kept) {
+        let _ = std::fs::remove_file(&kept);
+        return Err(format!("Could not keep a copy of {}: {e}", p.name));
+    }
+    let tmp = path.with_file_name(format!(".{}.glint-tmp", p.name));
+    if let Err(e) = encode(&img, format, 95, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if format == Format::Jpeg && let Ok(bytes) = std::fs::read(&tmp) {
+        let with = crate::exifout::insert_into_jpeg(&bytes, &crate::exifout::build(p, true));
+        let _ = std::fs::write(&tmp, with);
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not replace {}: {e}", p.name)
+    })?;
+    Ok(path.to_path_buf())
+}
+
+/// `replace_original` for several photos, one at a time.
+pub fn replace_batch(photos: &[Photo], backup_dir: &Path, cancel: &AtomicBool, progress: impl Fn(Progress)) -> Summary {
+    let (mut files, mut failed) = (Vec::new(), 0);
+    for (i, p) in photos.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        match replace_original(p, backup_dir) {
+            Ok(f) => files.push(f),
+            Err(_) => failed += 1,
+        }
+        progress(Progress { done: i + 1, total: photos.len(), failed });
+    }
+    Summary { files, failed, cancelled: cancel.load(Ordering::Relaxed) }
+}
+
 fn pool(n: usize) -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new().num_threads(n).build().expect("thread pool")
 }
@@ -469,6 +531,34 @@ mod tests {
 
     fn settings(dir: &Path) -> ExportSettings {
         ExportSettings { dir: dir.join("out").to_string_lossy().into(), ..Default::default() }
+    }
+
+    #[test]
+    fn saving_over_the_original_keeps_the_old_file_and_refuses_what_it_cannot_write() {
+        let d = temp("replace");
+        let mut p = picture(&d, "a.jpg", 120, 80);
+        let before = std::fs::read(&p.path).unwrap();
+        let backup = d.join("kept");
+        // Nothing changed: refused, file untouched.
+        assert!(replace_original(&p, &backup).is_err());
+        assert_eq!(std::fs::read(&p.path).unwrap(), before);
+        // With an edit: the file changes, the old one is kept, no temp file is left behind.
+        p.edit = Some(develop::Edit { exposure: 1.0, ..Default::default() });
+        let out = replace_original(&p, &backup).unwrap();
+        assert_ne!(std::fs::read(&out).unwrap(), before);
+        assert_eq!(image::open(&out).unwrap().width(), 120);
+        let kept: Vec<_> = std::fs::read_dir(&backup).unwrap().flatten().collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(kept[0].path()).unwrap(), before);
+        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".glint-tmp")));
+        // RAW and HEIC are refused.
+        let mut raw = p.clone();
+        raw.raw = true;
+        assert!(replace_original(&raw, &backup).is_err());
+        let mut heic = p.clone();
+        heic.ext = "heic".into();
+        assert!(replace_original(&heic, &backup).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

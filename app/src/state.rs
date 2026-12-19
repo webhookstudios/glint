@@ -2,7 +2,7 @@
 //! the screens ask for.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -72,6 +72,9 @@ pub enum Action {
     /// Open the Export window for the selected photos.
     OpenExport,
     StartExport,
+    /// Ask before saving the open export over the photos' own files.
+    AskReplace,
+    StartReplace,
     CancelExport,
     Quit,
 }
@@ -130,6 +133,8 @@ pub struct ExportJob {
     cancel: Arc<AtomicBool>,
     pub progress: export::Progress,
     pub what: String,
+    /// Photos whose own files are being replaced (empty for a normal export).
+    over: Vec<i64>,
 }
 
 enum SyncMsg {
@@ -173,6 +178,10 @@ pub struct Studio {
     pub redo_steps: Vec<BatchStep>,
     pub dialog: Option<Dialog>,
     pub confirm_remove: Option<Vec<i64>>,
+    /// Export window: save over the original files instead of making new ones. Off each time.
+    pub export_over: bool,
+    /// Photos waiting for a yes before their files are replaced.
+    pub confirm_replace: Option<Vec<i64>>,
     pub new_album: Option<String>,
     pub rename_album: Option<(i64, String)>,
     pub look: (String, String, String, bool),
@@ -228,6 +237,8 @@ impl Studio {
             redo_steps: Vec::new(),
             dialog: None,
             confirm_remove: None,
+            export_over: false,
+            confirm_replace: None,
             new_album: None,
             rename_album: None,
             look: Default::default(),
@@ -615,7 +626,64 @@ impl Studio {
             ctx2.request_repaint();
         });
         self.dialog = None;
-        self.export = Some(ExportJob { rx, cancel, progress: export::Progress::default(), what });
+        self.export = Some(ExportJob { rx, cancel, progress: export::Progress::default(), what, over: Vec::new() });
+    }
+
+    /// Saves the edited pictures over the photos' own files (the old files are kept first).
+    fn start_replace(&mut self, ctx: &egui::Context, ids: Vec<i64>) {
+        if self.export.is_some() {
+            self.say("An export is already running");
+            return;
+        }
+        self.save_dev(true);
+        // One file once, even when an original and its copies are all selected: take the one with an edit.
+        let mut photos: Vec<Photo> = Vec::new();
+        for p in self.photos.iter().filter(|p| ids.contains(&p.id)) {
+            match photos.iter().position(|q| q.path == p.path) {
+                Some(i) if photos[i].edit.is_none() && p.edit.is_some() => photos[i] = p.clone(),
+                Some(_) => {}
+                None => photos.push(p.clone()),
+            }
+        }
+        if photos.is_empty() {
+            return;
+        }
+        let over: Vec<i64> = photos.iter().map(|p| p.id).collect();
+        let backup = self.paths.data.join("replaced originals");
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (cancel2, ctx2) = (cancel.clone(), ctx.clone());
+        let what = plural(photos.len(), "original", "originals");
+        std::thread::spawn(move || {
+            let (tx2, ctx3) = (tx.clone(), ctx2.clone());
+            let progress = move |p| {
+                let _ = tx2.send(ExportMsg::Progress(p));
+                ctx3.request_repaint();
+            };
+            let r = export::replace_batch(&photos, &backup, &cancel2, progress);
+            let _ = tx.send(ExportMsg::Done(Ok(r)));
+            ctx2.request_repaint();
+        });
+        self.dialog = None;
+        self.export = Some(ExportJob { rx, cancel, progress: export::Progress::default(), what, over });
+    }
+
+    /// After a file was rewritten: its entries show the new file, and the edit (now part of
+    /// the picture) is cleared on the photo that was saved.
+    fn finish_replace(&mut self, id: i64, path: &Path) {
+        let key = path.to_string_lossy().into_owned();
+        let (size, mtime) = std::fs::metadata(path).map(|m| (m.len() as i64, m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0))).unwrap_or((0, 0));
+        let (w, h) = image::image_dimensions(path).unwrap_or((0, 0));
+        self.catalog.refresh_file(&key, size, mtime, w, h);
+        self.catalog.set_edit(&[id], &Edit::default());
+        // Every entry on this file draws again.
+        let ids = self.catalog.ids_at_path(&key);
+        for i in &ids {
+            if let Some(p) = self.catalog.photo(*i) {
+                glint_core::thumbs::forget_thumb(&self.paths.cache, &p);
+            }
+        }
+        self.loader.forget(&ids);
     }
 
     /// Takes news from a running export. Call once per frame.
@@ -629,8 +697,21 @@ impl Studio {
             }
         }
         let Some(r) = finished else { return };
-        self.export = None;
+        let over = self.export.take().map(|j| j.over).unwrap_or_default();
         match r {
+            Ok(sum) if !over.is_empty() => {
+                for id in &over {
+                    if let Some(path) = self.photo(*id).map(|p| p.path.clone()).filter(|p| sum.files.iter().any(|f| f.to_string_lossy() == p.as_str())) {
+                        self.finish_replace(*id, Path::new(&path));
+                    }
+                }
+                self.refresh();
+                let mut text = if sum.files.is_empty() { "No originals were replaced".to_string() } else { format!("Saved over {}. The old files are kept in Glint's replaced originals folder", plural(sum.files.len(), "original", "originals")) };
+                if sum.failed > 0 {
+                    text += &format!(" · {} skipped (RAW, HEIC, other formats or nothing to save)", sum.failed);
+                }
+                self.say(text);
+            }
             Ok(sum) => {
                 let mut text = if sum.files.is_empty() { "Nothing was exported".to_string() } else { format!("Exported {} to {}", plural(sum.files.len(), "file", "files"), self.settings.export.dir) };
                 if sum.failed > 0 {
@@ -849,6 +930,7 @@ impl Studio {
                     self.say("Select a photo to export");
                 } else {
                     self.save_dev(true);
+                    self.export_over = false;
                     self.dialog = Some(Dialog::Export { ids, sheet: false });
                 }
             }
@@ -856,6 +938,16 @@ impl Studio {
                 if let Some(Dialog::Export { ids, sheet }) = &self.dialog {
                     let (ids, sheet) = (ids.clone(), *sheet);
                     self.start_export(ctx, ids, sheet);
+                }
+            }
+            Action::AskReplace => {
+                if let Some(Dialog::Export { ids, .. }) = &self.dialog {
+                    self.confirm_replace = Some(ids.clone());
+                }
+            }
+            Action::StartReplace => {
+                if let Some(ids) = self.confirm_replace.take() {
+                    self.start_replace(ctx, ids);
                 }
             }
             Action::CancelExport => {

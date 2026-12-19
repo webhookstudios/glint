@@ -8,7 +8,7 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.21)
+## What works today (0.22)
 
 ### Library
 
@@ -56,6 +56,7 @@ original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
 - JPEG, PNG, lossless WebP or TIFF at full size, a long edge or a percent, with optional
   sharpening and a text watermark; contact sheets on Letter, A4 or square pages
+- **Save as** a new copy (default), or over the original file after a yes; the old file is kept aside first
 - Exported JPEGs keep camera, lens, exposure and date; location only if you ask for it
 - Runs in the background with a progress bar; files are never overwritten
 

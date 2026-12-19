@@ -442,6 +442,17 @@ impl Catalog {
     }
 
     /// Takes photos out of the catalog. The files on disk are not touched.
+    /// Every entry (originals and virtual copies) that shows this file.
+    pub fn ids_at_path(&self, path: &str) -> Vec<i64> {
+        let Ok(mut st) = self.db.prepare("SELECT id FROM photos WHERE path=?1") else { return Vec::new() };
+        st.query_map([path], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// Notes that a file was rewritten: new size, time and picture size, and upright.
+    pub fn refresh_file(&self, path: &str, size: i64, mtime: i64, width: u32, height: u32) {
+        let _ = self.db.execute("UPDATE photos SET size=?2, mtime=?3, width=?4, height=?5, orientation=1 WHERE path=?1", params![path, size, mtime, width, height]);
+    }
+
     pub fn remove(&self, ids: &[i64]) {
         if let Ok(mut st) = self.db.prepare("DELETE FROM photos WHERE id=?1") {
             for id in ids {

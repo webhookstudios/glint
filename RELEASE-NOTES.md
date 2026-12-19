@@ -1,4 +1,15 @@
-# Glint 0.21.0
+# Glint 0.22.0
+
+- **Save as a copy or over the original.** The Export window has a new **Save as** choice. **A new
+  copy** is the default, as before: new files go in the export folder. **Over the original**
+  writes the edited picture over the photo's own file (full size, same format: JPEG, PNG, WebP or
+  TIFF). Glint asks for a yes first, and keeps each old file in a "replaced originals" folder
+  in its data folder, so nothing is lost.
+- Camera RAW, HEIC and other formats Glint cannot write are skipped, as are photos with nothing to
+  save. When it is done, the edit is part of the file, so that photo's settings are cleared.
+- The choice goes back to **A new copy** every time you open Export.
+
+## Glint 0.21.0
 
 - **Edit a copy, keep the original.** The first time you change a photo that has never been
   edited, Glint makes a virtual copy of it and puts your edit on the copy. The original stays

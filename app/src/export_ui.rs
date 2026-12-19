@@ -19,7 +19,26 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
         ui.add_space(6.0);
         kit::segmented(ui, "export-kind", &mut sheet_now, &[(false, "Pictures"), (true, "Contact sheet")]);
         ui.add_space(8.0);
+        let over = s.export_over && !sheet_now;
+        if !sheet_now {
+            ui.horizontal(|ui| {
+                ui.label("Save as");
+                if kit::pill_small(ui, !s.export_over, "A new copy").clicked() {
+                    s.export_over = false;
+                }
+                if kit::pill_small(ui, s.export_over, "Over the original").clicked() {
+                    s.export_over = true;
+                }
+            });
+            ui.add_space(6.0);
+        }
+        if over {
+            ui.label("Each photo's file is replaced with the edited picture, at full size and in its own format (JPEG, PNG, WebP or TIFF). Camera RAW and HEIC photos cannot be replaced and are skipped.");
+            ui.add_space(4.0);
+            ui.label(RichText::new("Glint keeps the old file in its own \"replaced originals\" folder first. Once saved, the changes are part of the picture, so the photo's settings are cleared.").small().color(p.muted));
+        }
         egui::Grid::new("export-grid").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
+          if !over {
             ui.label("Save to");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut s.settings.export.dir).desired_width(250.0));
@@ -138,15 +157,22 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
                 ui.add(egui::TextEdit::singleline(&mut e.suffix).hint_text("for example -web").desired_width(160.0));
                 ui.end_row();
             }
+          }
         });
         ui.add_space(6.0);
-        ui.label(RichText::new("Files are never overwritten: a name that is taken gets a number. Camera details can be kept in JPEG files; your original is never changed.").small().color(p.muted));
+        if !over {
+            ui.label(RichText::new("Files are never overwritten: a name that is taken gets a number. Camera details can be kept in JPEG files; your original is never changed.").small().color(p.muted));
+        }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let ok = !s.settings.export.dir.trim().is_empty();
-            let label = if sheet_now { "Make contact sheet" } else { "Export" };
+            let ok = over || !s.settings.export.dir.trim().is_empty();
+            let label = if sheet_now { "Make contact sheet" } else if over { "Save over originals…" } else { "Export" };
             if ui.add_enabled(ok, egui::Button::new(RichText::new(label).strong())).clicked() {
-                start = true;
+                if over {
+                    s.actions.push(Action::AskReplace);
+                } else {
+                    start = true;
+                }
             }
             if ui.button("Cancel").clicked() {
                 s.dialog = None;
@@ -324,5 +350,43 @@ mod tests {
         assert!(names.iter().any(|n| n.starts_with("Contact sheet")), "{names:?}");
         let one = names.iter().find(|n| n.starts_with('a')).unwrap();
         assert_eq!(image::open(root.join("out").join(one)).unwrap().width(), 100);
+    }
+    #[test]
+    fn saving_over_the_original_asks_first_and_then_updates_the_photo() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-overexport", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        image::RgbImage::from_fn(300, 200, |x, y| image::Rgb([x as u8, y as u8, 90])).save(root.join("photos/a.png")).unwrap();
+        let file = root.join("photos/a.png");
+        let before = std::fs::read(&file).unwrap();
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let mut s = Studio::with_paths(&ctx, paths);
+        let id = s.photos[0].id;
+        s.store_edit(&[id], &glint_core::develop::Edit { exposure: 1.0, ..Default::default() });
+        s.select_only(id);
+        s.apply_action(&ctx, Action::OpenExport);
+        assert!(!s.export_over, "a new copy is the default");
+        s.export_over = true;
+        draw(&ctx, &mut s);
+        s.apply_action(&ctx, Action::AskReplace);
+        assert!(s.confirm_replace.is_some());
+        assert_eq!(std::fs::read(&file).unwrap(), before, "nothing changes until the yes");
+        s.apply_action(&ctx, Action::StartReplace);
+        for _ in 0..400 {
+            s.poll_export();
+            if s.export.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(s.export.is_none());
+        assert_ne!(std::fs::read(&file).unwrap(), before);
+        assert!(s.catalog.photo(id).unwrap().edit.is_none(), "the edit is now part of the file");
+        assert!(root.join("profile/data/replaced originals").read_dir().unwrap().next().is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

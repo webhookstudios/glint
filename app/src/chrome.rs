@@ -149,6 +149,22 @@ pub fn show_dialogs(ctx: &egui::Context, s: &mut Studio) {
             s.dialog = None;
         }
     }
+    if let Some(ids) = &s.confirm_replace {
+        let n = ids.len();
+        egui::Window::new("Save over the originals?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).default_width(400.0).frame(frame()).show(ctx, |ui| {
+            ui.label(format!("Replace the files of {} with the edited pictures?", plural(n, "photo", "photos")));
+            ui.label(RichText::new("This changes the files on your computer. Glint keeps each old file in its \"replaced originals\" folder, but other programs will see the new pictures.").small().color(p.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if kit::suggested_button(ui, "Save over originals").clicked() {
+                    s.actions.push(Action::StartReplace);
+                }
+                if ui.button("Cancel").clicked() {
+                    s.confirm_replace = None;
+                }
+            });
+        });
+    }
     let has_copies = s.confirm_remove.as_ref().is_some_and(|ids| ids.iter().any(|i| s.catalog.copies_of(*i) > 0));
     if let Some(ids) = &s.confirm_remove {
         let n = ids.len();
