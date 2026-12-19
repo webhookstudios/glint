@@ -1635,6 +1635,53 @@ mod tests {
     }
 
     #[test]
+    fn a_watched_folder_adds_new_photos_on_its_own_and_can_be_dropped() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-watchui", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        let make = |n: &str| {
+            let f = root.join("photos").join(n);
+            image::RgbImage::from_fn(40, 30, |x, y| image::Rgb([x as u8, y as u8, 9])).save(&f).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&f).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap();
+        };
+        make("a.png");
+        let paths = Paths::under(&root.join("profile"));
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        assert!(s.photos.is_empty());
+        let dir: String = root.join("photos").to_string_lossy().into();
+        s.apply_action(&ctx, Action::WatchFolder(dir.clone()));
+        assert_eq!(s.settings.watched, vec![dir.clone()]);
+        let wait_for = |ctx: &egui::Context, s: &mut Studio, n: usize| {
+            for _ in 0..300 {
+                s.poll_watch(ctx);
+                if s.photos.len() == n {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("never saw {n} photos, have {}", s.photos.len());
+        };
+        wait_for(&ctx, &mut s, 1);
+        assert!(s.toast.as_ref().is_some_and(|t| t.text.contains("watched folders")));
+        // A photo that shows up later is found at the next look.
+        make("b.png");
+        s.watch_due_now();
+        wait_for(&ctx, &mut s, 2);
+        // Stop watching: a third photo is left alone.
+        s.apply_action(&ctx, Action::UnwatchFolder(dir));
+        assert!(s.settings.watched.is_empty());
+        make("c.png");
+        s.watch_due_now();
+        for _ in 0..10 {
+            s.poll_watch(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(s.photos.len(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_survey_shows_many_photos_and_lets_you_take_some_out() {
         let root = std::env::temp_dir().join(format!("glint-test-{}-survey", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

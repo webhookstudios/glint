@@ -78,6 +78,10 @@ pub enum Action {
     AskReplace,
     /// Pick an .icc file to proof against.
     ChooseProfile,
+    /// Look in this folder for new photos from now on (and bring in what is there).
+    WatchFolder(String),
+    UnwatchFolder(String),
+    PickWatch,
     StartReplace,
     CancelExport,
     Quit,
@@ -90,6 +94,7 @@ pub enum Pick {
     ImportFiles,
     ExportDir,
     Profile,
+    Watch,
 }
 
 pub enum Dialog {
@@ -132,6 +137,9 @@ enum ExportMsg {
     Progress(export::Progress),
     Done(Result<export::Summary, String>),
 }
+
+/// How often the watched folders are looked at.
+const WATCH_EVERY: Duration = Duration::from_secs(10);
 
 pub struct ExportJob {
     rx: Receiver<ExportMsg>,
@@ -183,6 +191,9 @@ pub struct Studio {
     pub redo_steps: Vec<BatchStep>,
     pub dialog: Option<Dialog>,
     pub confirm_remove: Option<Vec<i64>>,
+    /// A look at the watched folders that is running, and when the next one is due.
+    watch_job: Option<Receiver<Result<usize, String>>>,
+    watch_due: Instant,
     /// Export window: save over the original files instead of making new ones. Off each time.
     pub export_over: bool,
     /// Photos waiting for a yes before their files are replaced.
@@ -242,6 +253,8 @@ impl Studio {
             redo_steps: Vec::new(),
             dialog: None,
             confirm_remove: None,
+            watch_job: None,
+            watch_due: Instant::now(),
             export_over: false,
             confirm_replace: None,
             new_album: None,
@@ -522,6 +535,7 @@ impl Studio {
                 Pick::ImportFolder => d.set_title("Choose a folder of photos").pick_folder().into_iter().collect(),
                 Pick::ImportFiles => d.set_title("Choose photos").add_filter("Photos", &glint_core::PICTURE_EXTS.iter().chain(glint_core::RAW_EXTS).copied().collect::<Vec<_>>()).pick_files().unwrap_or_default(),
                 Pick::ExportDir => d.set_title("Save exported photos to").pick_folder().into_iter().collect(),
+                Pick::Watch => d.set_title("Watch a folder for new photos").pick_folder().into_iter().collect(),
                 Pick::Profile => d.set_title("Choose a color profile").add_filter("Color profiles", &["icc", "icm"]).pick_file().into_iter().collect(),
             };
             let _ = tx.send(got);
@@ -551,6 +565,11 @@ impl Studio {
                     self.settings.export.dir = f.to_string_lossy().into();
                 }
             }
+            Pick::Watch => {
+                if let Some(f) = got.into_iter().next() {
+                    self.apply_action(ctx, Action::WatchFolder(f.to_string_lossy().into()));
+                }
+            }
             Pick::Profile => {
                 if let Some(f) = got.into_iter().next() {
                     let t = glint_core::proof::Target::File(f);
@@ -569,6 +588,50 @@ impl Studio {
             let p = self.queued_imports.remove(0);
             self.start_import(ctx, p);
         }
+    }
+
+    /// Makes the next look at the watched folders happen now (for tests).
+    #[cfg(test)]
+    pub fn watch_due_now(&mut self) {
+        self.watch_due = Instant::now();
+    }
+
+    /// Looks in the watched folders every little while and brings in new photos. Call once per
+    /// frame. Waits while an import or export is running.
+    pub fn poll_watch(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.watch_job {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.watch_job = None;
+                    self.watch_due = Instant::now() + WATCH_EVERY;
+                    if let Ok(n) = r
+                        && n > 0
+                    {
+                        self.refresh();
+                        self.say(format!("Added {} from watched folders", plural(n, "new photo", "new photos")));
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.watch_job = None;
+                    self.watch_due = Instant::now() + WATCH_EVERY;
+                }
+            }
+        }
+        if self.settings.watched.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(WATCH_EVERY);
+        if Instant::now() < self.watch_due || self.import.is_some() || self.watch_job.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (db, roots, ctx2) = (self.paths.catalog_file(), self.settings.watched.iter().map(PathBuf::from).collect::<Vec<_>>(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(import::import_new(&db, &roots));
+            ctx2.request_repaint();
+        });
+        self.watch_job = Some(rx);
     }
 
     /// Takes news from a running import. Call once per frame.
@@ -957,6 +1020,20 @@ impl Studio {
                 }
             }
             Action::ChooseProfile => self.pick(ctx, Pick::Profile),
+            Action::PickWatch => self.pick(ctx, Pick::Watch),
+            Action::WatchFolder(dir) => {
+                if !self.settings.watched.contains(&dir) {
+                    self.settings.watched.push(dir.clone());
+                    self.settings.save(&self.paths.config);
+                }
+                self.watch_due = Instant::now();
+                self.say(format!("Watching {} for new photos", Path::new(&dir).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(dir)));
+            }
+            Action::UnwatchFolder(dir) => {
+                self.settings.watched.retain(|d| *d != dir);
+                self.settings.save(&self.paths.config);
+                self.say("Stopped watching that folder. Photos already in Glint stay");
+            }
             Action::AskReplace => {
                 if let Some(Dialog::Export { ids, .. }) = &self.dialog {
                     self.confirm_replace = Some(ids.clone());

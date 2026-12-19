@@ -47,6 +47,21 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
                     s.actions.push(Action::PickFiles);
                     ui.close();
                 }
+                if ui.button(format!("{}  Watch a folder…", icons::EYE)).on_hover_text("Bring in new photos that appear in a folder while Glint is open").clicked() {
+                    s.actions.push(Action::PickWatch);
+                    ui.close();
+                }
+                if !s.settings.watched.is_empty() {
+                    ui.menu_button(format!("{}  Watched folders", icons::FOLDER_OPEN), |ui| {
+                        for w in s.settings.watched.clone() {
+                            let name = std::path::Path::new(&w).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| w.clone());
+                            if ui.button(format!("{}  Stop watching {name}", icons::EYE_SLASH)).on_hover_text(&w).clicked() {
+                                s.actions.push(Action::UnwatchFolder(w));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
                 if ui.button(format!("{}  Export…", icons::EXPORT)).clicked() {
                     s.actions.push(Action::OpenExport);
                     ui.close();

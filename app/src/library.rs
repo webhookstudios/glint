@@ -126,10 +126,24 @@ pub fn show_sidebar(ui: &mut Ui, s: &mut Studio) {
             heading(ui, "Folders");
             for (dir, n) in s.folders.clone() {
                 let name = std::path::Path::new(&dir).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.clone());
-                let resp = nav_row(ui, scope == Scope::Folder(dir.clone()), icons::FOLDER_SIMPLE, &name, Some(n)).on_hover_text(&dir);
+                let watched_here = s.settings.watched.contains(&dir);
+                let watched = watched_here || s.settings.watched.iter().any(|w| dir.starts_with(&format!("{w}/")) || dir.starts_with(&format!("{w}\\")));
+                let tip = if watched { format!("{dir}\nWatched for new photos") } else { dir.clone() };
+                let resp = nav_row(ui, scope == Scope::Folder(dir.clone()), if watched { icons::EYE } else { icons::FOLDER_SIMPLE }, &name, Some(n)).on_hover_text(tip);
                 if resp.clicked() {
-                    s.actions.push(Action::SetScope(Scope::Folder(dir)));
+                    s.actions.push(Action::SetScope(Scope::Folder(dir.clone())));
                 }
+                resp.context_menu(|ui| {
+                    if watched_here {
+                        if ui.button(format!("{}  Stop watching", icons::EYE_SLASH)).clicked() {
+                            s.actions.push(Action::UnwatchFolder(dir.clone()));
+                            ui.close();
+                        }
+                    } else if !watched && ui.button(format!("{}  Watch for new photos", icons::EYE)).on_hover_text("Bring in new photos that appear in this folder while Glint is open").clicked() {
+                        s.actions.push(Action::WatchFolder(dir.clone()));
+                        ui.close();
+                    }
+                });
             }
         }
     });

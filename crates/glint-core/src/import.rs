@@ -134,6 +134,40 @@ pub fn import_path(catalog_file: &Path, root: &Path, cancel: &AtomicBool, mut pr
     Ok(sum)
 }
 
+/// Brings in photos that appeared in the watched folders since the last look. Files changed in
+/// the last few seconds are left for next time, so a photo still being copied is not read half
+/// done. Returns how many were added.
+pub fn import_new(catalog_file: &Path, roots: &[PathBuf]) -> Result<usize, String> {
+    let cat = Catalog::open(catalog_file).map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now();
+    let settled = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age.as_secs() >= SETTLE_SECS);
+    let mut fresh: Vec<PathBuf> = Vec::new();
+    for r in roots.iter().filter(|r| r.is_dir()) {
+        fresh.extend(scan(r).into_iter().filter(|p| !cat.has_path(&p.to_string_lossy()) && settled(p)));
+    }
+    fresh.sort();
+    fresh.dedup();
+    if fresh.is_empty() {
+        return Ok(0);
+    }
+    let batch = cat.next_batch();
+    let mut added = 0;
+    for chunk in fresh.chunks(48) {
+        let photos: Vec<Option<Photo>> = chunk.par_iter().map(|p| read_photo(p, batch)).collect();
+        cat.begin().map_err(|e| e.to_string())?;
+        for p in photos.into_iter().flatten() {
+            if matches!(cat.insert(&p), Ok(Some(_))) {
+                added += 1;
+            }
+        }
+        cat.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(added)
+}
+
+/// A new file must have been left alone this long before it is imported.
+const SETTLE_SECS: u64 = 3;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +182,33 @@ mod tests {
     fn write_img(path: &Path, w: u32, h: u32) {
         let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 255 / w) as u8, (y * 255 / h) as u8, 90]));
         img.save(path).unwrap();
+    }
+
+    #[test]
+    fn watching_brings_in_only_new_settled_photos() {
+        let d = temp("watch");
+        let photos = d.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let db = d.join("catalog.db");
+        let make = |n: &str| image::RgbImage::from_fn(30, 20, |x, y| image::Rgb([x as u8, y as u8, 7])).save(photos.join(n)).unwrap();
+        let age = |n: &str, secs: u64| {
+            let f = std::fs::OpenOptions::new().write(true).open(photos.join(n)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+        };
+        let roots = vec![photos.clone(), d.join("not-there")];
+        make("a.png");
+        age("a.png", 60);
+        assert_eq!(import_new(&db, &roots).unwrap(), 1);
+        assert_eq!(import_new(&db, &roots).unwrap(), 0, "nothing new the second time");
+        // A file that has only just appeared may still be being copied: wait for it.
+        make("b.png");
+        assert_eq!(import_new(&db, &roots).unwrap(), 0);
+        age("b.png", 30);
+        assert_eq!(import_new(&db, &roots).unwrap(), 1);
+        std::fs::write(photos.join("notes.txt"), "x").unwrap();
+        assert_eq!(import_new(&db, &roots).unwrap(), 0, "only photos");
+        assert_eq!(Catalog::open(&db).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

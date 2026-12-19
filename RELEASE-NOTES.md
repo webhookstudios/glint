@@ -1,4 +1,16 @@
-# Glint 0.25.0
+# Glint 0.26.0
+
+- **Watch folders.** Glint can keep an eye on a folder and bring in new photos that appear in it
+  while Glint is open, like pictures copied from a card or saved by another program. Use
+  **Watch a folder…** in the main menu, or right-click a folder in the sidebar and choose
+  **Watch for new photos**. Watched folders show an eye in the sidebar. Subfolders are included.
+- It looks every 10 seconds, adds only photos that are not already in Glint, and waits until a
+  file has been left alone for a few seconds so a photo still being copied is not read half done.
+  A short message says how many were added; your view is not changed.
+- Stop with **Stop watching** (right-click the folder, or main menu, Watched folders). Photos
+  already added stay. Nothing is deleted when a file disappears from a folder.
+
+## Glint 0.25.0
 
 - **Export in another color space.** The Export window has a new **Color space** choice: sRGB
   (the default, works everywhere), Display P3 or Adobe RGB. The colors are converted and the

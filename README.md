@@ -8,10 +8,11 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.25)
+## What works today (0.26)
 
 ### Library
 
+- **Watch folders:** new photos that appear in a folder you watch are brought in while Glint is open
 - Bring in a folder (or single photos); drop folders onto the window, or pass them on the
   command line: `glint ~/Pictures/Trip`
 - Photos sorted by date with month headings, plus views by year, folder, album and last import
@@ -73,7 +74,7 @@ a private file on this computer.
 
 ### Not yet
 
-EXIF in non-JPEG exports, watching folders for new files, and a smarter sky and
+EXIF in non-JPEG exports, noticing files that went missing, and a smarter sky and
 subject finder (the current ones work from the picture itself and can guess wrong, so check Show
 mask). See [DEV-PLAN.md](DEV-PLAN.md), and [RELEASE-NOTES.md](RELEASE-NOTES.md) for every version.
 

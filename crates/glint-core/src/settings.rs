@@ -60,6 +60,8 @@ pub struct Settings {
     pub edit_copy: bool,
     /// The last soft-proofing target (a `proof::Target` id).
     pub proof: String,
+    /// Folders Glint looks at for new photos while it is open.
+    pub watched: Vec<String>,
     pub assistant_open: bool,
     /// "claude" or a preset id from the assistant.
     pub assistant_provider: String,
@@ -86,6 +88,7 @@ impl Default for Settings {
             sync_match: false,
             edit_copy: true,
             proof: "srgb".into(),
+            watched: Vec::new(),
             assistant_open: false,
             assistant_provider: "claude".into(),
             assistant_model: String::new(),
