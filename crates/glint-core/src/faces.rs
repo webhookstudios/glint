@@ -160,7 +160,7 @@ pub fn similarity(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// How alike a new face must be to a group to join it.
-pub const JOIN: f32 = 0.52;
+pub const JOIN: f32 = 0.58;
 
 /// A person's group: the faces in it, as the numbers `embed` gave.
 pub struct Group<'a> {
@@ -305,6 +305,14 @@ impl Catalog {
         let pending = self.conn().query_row("SELECT COUNT(*) FROM photos WHERE copy_of IS NULL AND id NOT IN (SELECT photo_id FROM face_scans)", [], |r| r.get(0)).unwrap_or(0);
         let faces = self.conn().query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0)).unwrap_or(0);
         (pending, faces)
+    }
+
+    /// Marks photos as already looked at, without looking (for tests on a slice of a library).
+    #[doc(hidden)]
+    pub fn skip_faces_for_test(&self, ids: &[i64]) {
+        for id in ids {
+            let _ = self.conn().execute("INSERT OR IGNORE INTO face_scans(photo_id) VALUES(?1)", [id]);
+        }
     }
 
     /// Forgets every face and person, so the next scan starts over.

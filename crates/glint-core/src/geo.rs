@@ -127,8 +127,8 @@ pub struct Cluster {
     pub ids: Vec<i64>,
 }
 
-/// Groups points (id, x, y in map units) that fall in the same square of side `cell`. The
-/// groups come back in a steady order.
+/// Groups points (id, x, y in map units) that fall in the same square of side `cell` or whose
+/// groups sit closer together than that. The groups come back in a steady order.
 pub fn cluster(points: &[(i64, f64, f64)], cell: f64) -> Vec<Cluster> {
     let cell = cell.max(1e-9);
     let mut cells: HashMap<(i64, i64), (f64, f64, Vec<i64>)> = HashMap::new();
@@ -140,13 +140,33 @@ pub fn cluster(points: &[(i64, f64, f64)], cell: f64) -> Vec<Cluster> {
     }
     let mut keys: Vec<_> = cells.keys().copied().collect();
     keys.sort_unstable();
-    keys.into_iter()
+    let grid: Vec<Cluster> = keys
+        .into_iter()
         .map(|k| {
             let (sx, sy, ids) = cells.remove(&k).unwrap();
             let n = ids.len() as f64;
             Cluster { x: sx / n, y: sy / n, ids }
         })
-        .collect()
+        .collect();
+    // Squares cut a crowd in two at their edges: join groups whose middles are closer than a pin.
+    let mut order: Vec<usize> = (0..grid.len()).collect();
+    order.sort_by_key(|i| std::cmp::Reverse(grid[*i].ids.len()));
+    let reach = cell * 0.9;
+    let mut out: Vec<Cluster> = Vec::new();
+    for i in order {
+        let c = &grid[i];
+        match out.iter_mut().find(|o| (o.x - c.x).hypot(o.y - c.y) < reach) {
+            Some(o) => {
+                let (a, b) = (o.ids.len() as f64, c.ids.len() as f64);
+                o.x = (o.x * a + c.x * b) / (a + b);
+                o.y = (o.y * a + c.y * b) / (a + b);
+                o.ids.extend_from_slice(&c.ids);
+            }
+            None => out.push(c.clone()),
+        }
+    }
+    out.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    out
 }
 
 #[cfg(test)]
@@ -226,6 +246,9 @@ mod tests {
         assert!((c[0].x - 0.1006).abs() < 0.001);
         assert_eq!(c[1].ids, vec![3]);
         assert_eq!(cluster(&pts, 0.0001).len(), 4);
+        // Two photos either side of a square's edge are still one pin.
+        let edge = [(1, 0.0999, 0.5), (2, 0.1001, 0.5), (3, 0.1002, 0.5)];
+        assert_eq!(cluster(&edge, 0.01).len(), 1);
         assert!(cluster(&[], 0.1).is_empty());
     }
 }

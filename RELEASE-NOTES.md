@@ -1,4 +1,17 @@
-# Glint 0.35.1
+# Glint 0.35.2
+
+- **Checked on a copy of a real library** (about 3,000 photos: JPEG, RAW, HEIC, PNG, WebP, 316 with
+  places). Browsing by year and folder, the Map, Develop on each file type with the new noise tools,
+  and People all worked. Opening a library took under 10 ms, and every year or folder opened in a
+  few milliseconds. Looking for faces in all 3,000 photos took about 3.5 minutes and found 6,400 faces.
+- **People are kept apart a little more strictly.** In that library the largest groups sometimes held
+  two similar-looking people. Glint now needs a closer match to put a face in a group. The number of
+  useful groups stayed the same, and the biggest groups are purer. You can still join groups that
+  are one person (Same person as…, or Ctrl+click several).
+- **Map pins no longer overlap.** Photos on either side of an invisible grid line were drawn as two
+  pins sitting on top of each other; they now count as one.
+
+## Glint 0.35.1
 
 - **Joining people is easier.** If Glint keeps the older and younger look of someone (or glasses
   and no glasses) as separate groups, you can now join them two ways. Right-click a group and

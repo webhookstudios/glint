@@ -809,6 +809,11 @@ impl Studio {
 
     /// Looks (in the background) for photos whose files are gone: when Glint starts, then once a
     /// minute, and when asked. Nothing is removed; they are only marked.
+    #[cfg(test)]
+    pub fn missing_job_done(&self) -> bool {
+        self.missing_job.is_none()
+    }
+
     pub fn poll_missing(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.missing_job {
             match rx.try_recv() {

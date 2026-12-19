@@ -18,6 +18,8 @@ mod map;
 mod state;
 #[cfg(test)]
 mod snapshot;
+#[cfg(test)]
+mod realpass;
 mod viewer;
 mod widgets;
 
