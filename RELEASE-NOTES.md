@@ -1,4 +1,10 @@
-# Glint 0.35.3
+# Glint 0.35.4
+
+- **People are listed by number of photos, most first.** Named and unnamed groups sit in one list
+  sorted by how many photos they are in (ties go alphabetically), so the people you photograph
+  most are always at the top.
+
+## Glint 0.35.3
 
 - **Fixed: naming a person (and renaming or creating an album) did nothing when you pressed Enter.**
   Type the name and press Enter and it is saved; clicking away or pressing Esc cancels.

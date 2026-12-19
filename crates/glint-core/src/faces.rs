@@ -261,7 +261,7 @@ impl Catalog {
             "SELECT p.id, p.name, p.hidden,
                     (SELECT COUNT(DISTINCT photo_id) FROM faces f WHERE f.person_id=p.id),
                     COALESCE((SELECT crop FROM faces f WHERE f.person_id=p.id ORDER BY score*w DESC LIMIT 1), x'')
-             FROM people p ORDER BY p.name='' , p.name COLLATE NOCASE, 4 DESC, p.id",
+             FROM people p ORDER BY 4 DESC, p.name COLLATE NOCASE, p.id",
         ) else {
             return Vec::new();
         };
@@ -439,7 +439,9 @@ mod tests {
         assert_eq!(people.len(), 2);
         assert_eq!(people.iter().find(|p| p.id == ann).unwrap().photos, 2);
         c.rename_person(bob, "  Bob ");
-        assert_eq!(c.people().first().unwrap().name, "Bob", "named people come first");
+        let order: Vec<i64> = c.people().iter().map(|p| p.id).collect();
+        assert_eq!(order, vec![ann, bob], "most photos first, named or not (Ann is in 2 photos, Bob in 1)");
+        assert_eq!(c.people().iter().find(|p| p.id == bob).unwrap().name, "Bob");
         assert_eq!(c.people_in(p1).len(), 2);
 
         let both = crate::catalog::Filter { scope: crate::Scope::Person(ann), ..Default::default() };
