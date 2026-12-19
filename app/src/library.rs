@@ -81,8 +81,12 @@ pub fn show_sidebar(ui: &mut Ui, s: &mut Studio) {
         if let Some(name) = &mut s.new_album {
             ui.horizontal(|ui| {
                 let r = ui.add(egui::TextEdit::singleline(name).hint_text("Album name").desired_width(ui.available_width() - 4.0));
-                r.request_focus();
-                if r.lost_focus() {
+                // Ask for focus only while still editing: asking again after Enter would cancel the finish.
+                let lost = r.lost_focus();
+                if !lost {
+                    r.request_focus();
+                }
+                if lost {
                     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         commit = Some(name.clone());
                     } else {
@@ -102,8 +106,12 @@ pub fn show_sidebar(ui: &mut Ui, s: &mut Studio) {
                 let mut done = None;
                 if let Some((_, text)) = &mut s.rename_album {
                     let r = ui.add(egui::TextEdit::singleline(text).desired_width(ui.available_width() - 4.0));
-                    r.request_focus();
-                    if r.lost_focus() {
+                    // Ask for focus only while still editing: asking again after Enter would cancel the finish.
+                    let lost = r.lost_focus();
+                    if !lost {
+                        r.request_focus();
+                    }
+                    if lost {
                         done = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)).then(|| text.clone()));
                     }
                 }
@@ -220,8 +228,12 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
             let mut done = None;
             if let Some((_, text)) = &mut s.rename_person {
                 let r = ui.add(egui::TextEdit::singleline(text).hint_text("Name").desired_width(ui.available_width() - 4.0));
-                r.request_focus();
-                if r.lost_focus() {
+                // Ask for focus only while still editing: asking again after Enter would cancel the finish.
+                let lost = r.lost_focus();
+                if !lost {
+                    r.request_focus();
+                }
+                if lost {
                     done = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)).then(|| text.clone()));
                 }
             }
@@ -831,6 +843,49 @@ mod people_tests {
         assert!(s.avatars.contains_key(&biggest), "the face picture was made into a texture");
         s.apply_action(&ctx, Action::ForgetFaces);
         assert!(s.people.is_empty() && s.face_pending > 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn typing_a_name_and_pressing_enter_names_the_person() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-rename", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for n in 0..3 {
+            image::RgbImage::from_fn(60, 40, |x, y| image::Rgb([x as u8, y as u8, 80 + n])).save(root.join(format!("photos/p{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let mut s = Studio::with_paths(&ctx, paths);
+        // A group of two photos, with a face picture.
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode_image(&image::RgbImage::from_pixel(8, 8, image::Rgb([200, 150, 120]))).unwrap();
+        let person = s.catalog.new_person().unwrap();
+        let ids: Vec<i64> = s.photos.iter().map(|p| p.id).collect();
+        for id in &ids[..2] {
+            s.catalog.add_faces(*id, &[glint_core::faces::NewFace { x: 0.1, y: 0.1, w: 0.3, h: 0.3, score: 0.9, emb: vec![0.1; 128], crop: jpg.clone() }], &[Some(person)]);
+        }
+        s.refresh();
+        assert_eq!(s.people.len(), 1);
+        s.rename_person = Some((person, String::new()));
+        let size = Vec2::new(300.0, 800.0);
+        let run = |s: &mut Studio, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| show_sidebar(ui, s));
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            run(&mut s, vec![]);
+        }
+        run(&mut s, vec![egui::Event::Text("Alex".into())]);
+        let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: Some(egui::Key::Enter), pressed, repeat: false, modifiers: Default::default() };
+        run(&mut s, vec![key(true)]);
+        run(&mut s, vec![key(false)]);
+        let named = s.actions.iter().any(|a| matches!(a, Action::RenamePerson(id, t) if *id == person && t == "Alex"));
+        assert!(named, "Enter turns what was typed into the name; actions: {}", s.actions.len());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

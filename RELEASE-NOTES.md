@@ -1,4 +1,9 @@
-# Glint 0.35.2
+# Glint 0.35.3
+
+- **Fixed: naming a person (and renaming or creating an album) did nothing when you pressed Enter.**
+  Type the name and press Enter and it is saved; clicking away or pressing Esc cancels.
+
+## Glint 0.35.2
 
 - **Checked on a copy of a real library** (about 3,000 photos: JPEG, RAW, HEIC, PNG, WebP, 316 with
   places). Browsing by year and folder, the Map, Develop on each file type with the new noise tools,
