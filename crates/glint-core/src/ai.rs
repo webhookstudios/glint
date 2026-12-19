@@ -23,6 +23,8 @@ pub struct Model {
     /// For showing before the download, in bytes.
     pub size: u64,
     pub license: &'static str,
+    /// The square size the model looks at.
+    pub side: usize,
 }
 
 /// Finds the main thing in a picture (U²-Net, small version).
@@ -34,9 +36,22 @@ pub const SUBJECT: Model = Model {
     sha256: "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
     size: 4_574_861,
     license: "Apache-2.0",
+    side: 320,
 };
 
-pub const ALL: [&Model; 1] = [&SUBJECT];
+/// Finds sky, water and people (SegFormer-B2 trained on ADE20K).
+pub const SCENE: Model = Model {
+    id: "scene",
+    label: "Sky finder",
+    file: "skywater_segformer_b2_fp32.onnx",
+    url: "https://huggingface.co/Realcat/skywater_seg/resolve/main/skywater_segformer_b2_fp32.onnx",
+    sha256: "e4e9a6927c2d910c3243f86e392b18da715b41c03e6e6f41672f8f6b8eaa71b5",
+    size: 99_310_780,
+    license: "MIT",
+    side: 384,
+};
+
+pub const ALL: [&Model; 2] = [&SUBJECT, &SCENE];
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -45,12 +60,21 @@ pub fn set_dir(dir: PathBuf) {
     *DIR.lock().unwrap() = Some(dir);
 }
 
+thread_local! {
+    static THIS_THREAD: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Like `set_dir`, but only for the calling thread (so tests that need a model do not change
+/// what other tests see).
 #[doc(hidden)]
-pub fn set_dir_for_probe(dir: PathBuf) {
-    set_dir(dir);
+pub fn set_dir_for_this_thread(dir: PathBuf) {
+    THIS_THREAD.with(|t| *t.borrow_mut() = Some(dir));
 }
 
 pub fn path_of(m: &Model) -> Option<PathBuf> {
+    if let Some(d) = THIS_THREAD.with(|t| t.borrow().clone()) {
+        return Some(d.join(m.file));
+    }
     DIR.lock().ok()?.as_ref().map(|d| d.join(m.file))
 }
 
@@ -134,7 +158,7 @@ fn load(m: &Model, side: usize) -> Option<Runner> {
         return Some(r.clone());
     }
     let path = path_of(m).filter(|p| p.is_file())?;
-    let model = tract_onnx::onnx().model_for_path(path).ok()?.with_input_fact(0, f32::fact([1, 3, side, side]).into()).ok()?.into_optimized().ok()?.into_runnable().ok()?;
+    let model = tract_onnx::onnx().with_ignore_value_info(true).with_ignore_output_shapes(true).model_for_path(path).ok()?.with_input_fact(0, f32::fact([1, 3, side, side]).into()).ok()?.into_optimized().ok()?.into_runnable().ok()?;
     let r: Runner = model;
     RUNNERS.lock().ok()?.push((m.id, r.clone()));
     Some(r)
@@ -166,7 +190,7 @@ pub fn subject_map(img: &RgbaImage) -> Option<Arc<Vec<f32>>> {
     if let Some((_, v)) = SEEN.lock().ok()?.iter().find(|(k, _)| *k == key) {
         return Some(v.clone());
     }
-    let run = load(&SUBJECT, SIDE)?;
+    let run = load(&SUBJECT, SUBJECT.side)?;
     let small = imageops::resize(img, SIDE as u32, SIDE as u32, imageops::FilterType::Triangle);
     // Scaled by the brightest value, then by the usual per-channel mean and spread.
     let top = small.pixels().flat_map(|p| [p[0], p[1], p[2]]).max().unwrap_or(255).max(1) as f32;
@@ -220,11 +244,28 @@ mod tests {
         assert_ne!(fingerprint(&a), fingerprint(&other));
     }
 
+    /// Runs only where the scene model has been downloaded (set GLINT_MODEL_DIR to its folder).
+    #[test]
+    fn with_the_scene_model_the_top_of_a_blue_sky_picture_is_sky_and_the_ground_is_not() {
+        let Some(dir) = std::env::var_os("GLINT_MODEL_DIR") else { return };
+        set_dir_for_this_thread(PathBuf::from(dir));
+        if !installed(&SCENE) {
+            return;
+        }
+        let outdoors = RgbaImage::from_fn(400, 300, |x, y| {
+            if y < 150 { image::Rgba([(110 + y / 3) as u8, (170 + y / 4) as u8, 235, 255]) } else { image::Rgba([70 + (x % 9) as u8, 110 + (y % 7) as u8, 60, 255]) }
+        });
+        let s = scene(&outdoors).expect("the model runs");
+        let (w, h) = (s.w, s.h);
+        assert!(s.sky()[(h / 8) * w + w / 2] > 0.6, "top {}", s.sky()[(h / 8) * w + w / 2]);
+        assert!(s.sky()[(h * 7 / 8) * w + w / 2] < 0.3, "bottom {}", s.sky()[(h * 7 / 8) * w + w / 2]);
+    }
+
     /// Runs only where the subject model has been downloaded (set GLINT_MODEL_DIR to its folder).
     #[test]
     fn with_the_model_a_clear_subject_is_found() {
         let Some(dir) = std::env::var_os("GLINT_MODEL_DIR") else { return };
-        set_dir(PathBuf::from(dir));
+        set_dir_for_this_thread(PathBuf::from(dir));
         if !installed(&SUBJECT) {
             return;
         }
@@ -239,4 +280,62 @@ mod tests {
         assert!(m[(s / 2) * s + s / 2] > 0.6, "centre {}", m[(s / 2) * s + s / 2]);
         assert!(m[5 * s + 5] < 0.3, "corner {}", m[5 * s + 5]);
     }
+}
+
+/// What each part of a picture is, as the scene model sees it.
+pub struct Scene {
+    pub w: usize,
+    pub h: usize,
+    /// Chances per pixel for: other, sky, water, person (four planes, each `w * h`).
+    pub p: Vec<f32>,
+}
+
+impl Scene {
+    pub fn sky(&self) -> &[f32] {
+        &self.p[self.w * self.h..2 * self.w * self.h]
+    }
+    pub fn person(&self) -> &[f32] {
+        &self.p[3 * self.w * self.h..4 * self.w * self.h]
+    }
+}
+
+static SEEN_SCENE: Mutex<Vec<(u64, Arc<Scene>)>> = Mutex::new(Vec::new());
+
+/// Runs the scene model. None when it is not downloaded or cannot run.
+pub fn scene(img: &RgbaImage) -> Option<Arc<Scene>> {
+    let key = fingerprint(img);
+    if let Some((_, v)) = SEEN_SCENE.lock().ok()?.iter().find(|(k, _)| *k == key) {
+        return Some(v.clone());
+    }
+    let side = SCENE.side;
+    let run = load(&SCENE, side)?;
+    let small = imageops::resize(img, side as u32, side as u32, imageops::FilterType::Triangle);
+    let (mean, std) = ([0.485f32, 0.456, 0.406], [0.229f32, 0.224, 0.225]);
+    let input: Tensor = tract_ndarray::Array4::from_shape_fn((1, 3, side, side), |(_, c, y, x)| (small.get_pixel(x as u32, y as u32)[c] as f32 / 255.0 - mean[c]) / std[c]).into();
+    let out = run.run(tvec!(input.into())).ok()?;
+    let view = out.first()?.to_plain_array_view::<f32>().ok()?;
+    let shape = view.shape().to_vec();
+    if shape.len() != 4 || shape[1] != 4 {
+        return None;
+    }
+    let (h, w) = (shape[2], shape[3]);
+    let mut p = vec![0f32; 4 * w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let l: [f32; 4] = std::array::from_fn(|c| view[[0, c, y, x]]);
+            let m = l.iter().cloned().fold(f32::MIN, f32::max);
+            let e: [f32; 4] = std::array::from_fn(|c| (l[c] - m).exp());
+            let sum: f32 = e.iter().sum();
+            for c in 0..4 {
+                p[c * w * h + y * w + x] = e[c] / sum;
+            }
+        }
+    }
+    let v = Arc::new(Scene { w, h, p });
+    let mut seen = SEEN_SCENE.lock().ok()?;
+    seen.push((key, v.clone()));
+    if seen.len() > 4 {
+        seen.remove(0);
+    }
+    Some(v)
 }

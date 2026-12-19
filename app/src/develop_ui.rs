@@ -652,8 +652,8 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
             ui.set_width(ui.available_width());
             crate::local_ui::panel(ui, dev);
         });
-        if std::mem::take(&mut dev.local.get_model) {
-            s.actions.push(Action::GetModel(0));
+        if let Some(i) = dev.local.get_model.take() {
+            s.actions.push(Action::GetModel(i));
         }
         return;
     }

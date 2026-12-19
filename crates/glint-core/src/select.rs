@@ -217,6 +217,9 @@ pub fn pick_hue(img: &RgbaImage, x: f32, y: f32) -> (f32, f32) {
 /// Finds the sky: smooth, sky-colored areas (blue, white or grey cloud, warm sunset) that are
 /// joined to the top of the picture. `sensitivity` 0 to 1: higher takes in more.
 pub fn sky(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Raster {
+    if let Some(r) = sky_from_model(img, sensitivity, feather_amount) {
+        return r;
+    }
     let s = Small::new(img, 1024);
     let (w, h) = (s.w, s.h);
     let t = sensitivity.clamp(0.0, 1.0);
@@ -521,6 +524,16 @@ fn finish_subject(full: &Small, rough: Vec<f32>, feather_amount: f32) -> Raster 
     // A touch of contrast so the edge is crisp but not hard.
     let v = v.iter().map(|x| smooth(0.25, 0.75, *x)).collect();
     Raster { w: fw, h: fh, v }
+}
+
+/// The sky as the downloaded scene model sees it, when it is installed.
+fn sky_from_model(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Option<Raster> {
+    let scene = crate::ai::scene(img)?;
+    let full = Small::new(img, 768);
+    let mid = 0.62 - 0.4 * sensitivity.clamp(0.0, 1.0);
+    let soft: Vec<f32> = scene.sky().iter().map(|p| smooth(mid - 0.2, mid + 0.2, *p)).collect();
+    let rough = resize_v(&soft, scene.w, scene.h, full.w, full.h);
+    Some(finish_subject(&full, rough, feather_amount))
 }
 
 /// The subject as the downloaded model sees it, when it is installed.

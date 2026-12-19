@@ -1,4 +1,17 @@
-# Glint 0.30.0
+# Glint 0.31.0
+
+- **A sky model for the Sky mask.** A second optional download (99 MB) finds the sky much more
+  exactly: skylines around trees and roofs come out clean, and indoor photos with bright walls
+  no longer count as sky. Press **Download the sky model** under a Sky mask's options, or use
+  **Picture models** in the main menu. Like the subject model it runs on your computer, is
+  checked against a fixed fingerprint, and can be removed again. Without it, Sky works as before.
+- On test photos it picked the sky behind a castle, between tree branches and over a stadium,
+  and left an office, a portrait and a stack of paper towels with no sky at all.
+- The first Sky mask after Glint starts takes about a second while the model loads.
+- Plain, flat light areas with nothing around them, like a blank white wall filling the whole
+  picture, can still be taken for sky: check Show mask.
+
+## Glint 0.30.0
 
 - **A much better Subject mask.** Glint can now use a small picture model (a 4.4 MB download)
   to find the main thing in a picture: a person, an animal, an object. On test photos it picks

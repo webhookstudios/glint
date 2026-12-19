@@ -43,13 +43,13 @@ pub struct LocalState {
     pub spot_heal: bool,
     pub show_mask: bool,
     /// Set by the Subject options' Download button; the screen turns it into an action.
-    pub get_model: bool,
+    pub get_model: Option<usize>,
     mask_tex: Option<(Local, f32, u64, egui::TextureHandle)>,
 }
 
 impl Default for LocalState {
     fn default() -> Self {
-        Self { tool: Tool::Move, sel: None, sel_spot: None, brush: BrushCfg::default(), spot_size: 0.025, spot_heal: true, show_mask: false, get_model: false, mask_tex: None }
+        Self { tool: Tool::Move, sel: None, sel_spot: None, brush: BrushCfg::default(), spot_size: 0.025, spot_heal: true, show_mask: false, get_model: None, mask_tex: None }
     }
 }
 
@@ -450,7 +450,15 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
                 small_header(ui, "Sky");
                 value_slider(ui, "Reach", sensitivity, 0.0..=1.0, 100.0, "");
                 value_slider(ui, "Feather", feather, 0.0..=1.0, 100.0, "");
-                ui.label(RichText::new("Found from the picture. Raise Reach if some sky is missing, lower it if the mask spills.").small().color(p.muted));
+                if glint_core::ai::installed(&glint_core::ai::SCENE) {
+                    ui.label(RichText::new("Found with the sky model on this computer. Raise Reach if some sky is missing, lower it if the mask spills.").small().color(p.muted));
+                } else {
+                    ui.label(RichText::new("Found from the picture. Raise Reach if some sky is missing, lower it if the mask spills.").small().color(p.muted));
+                    ui.label(RichText::new(format!("A sky model is more exact around trees and roofs and ignores white walls indoors ({:.0} MB, runs on this computer).", glint_core::ai::SCENE.size as f32 / 1_000_000.0)).small().color(p.muted));
+                    if ui.small_button(format!("{}  Download the sky model", icons::DOWNLOAD_SIMPLE)).clicked() {
+                        dev.local.get_model = Some(1);
+                    }
+                }
             }
             Shape::Subject { sensitivity, feather } => {
                 small_header(ui, "Subject");
@@ -462,7 +470,7 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
                     ui.label(RichText::new("Picks what stands out from the edges of the picture. Use Invert for the background.").small().color(p.muted));
                     ui.label(RichText::new(format!("For people, animals and objects, a small model does much better ({:.1} MB, runs on this computer).", glint_core::ai::SUBJECT.size as f32 / 1_000_000.0)).small().color(p.muted));
                     if ui.small_button(format!("{}  Download the subject model", icons::DOWNLOAD_SIMPLE)).clicked() {
-                        dev.local.get_model = true;
+                        dev.local.get_model = Some(0);
                     }
                 }
             }
