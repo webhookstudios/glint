@@ -1,4 +1,16 @@
-# Glint 0.19.0
+# Glint 0.20.0
+
+- **Compare view.** Select two to four photos and press **C** (or right-click and choose
+  **Compare**) to see them side by side, 2 across, 3 across or 2 by 2. Scroll to zoom and drag to
+  move: every photo zooms and moves together, so you can check the same spot, like an eye or a
+  sign, in each shot. Double-click toggles between whole picture and close-up.
+- Click a photo to give it the focus (outlined), then rate it, pick it or reject it with the usual
+  keys, or use the stars and buttons under each picture. Rejected photos leave the comparison.
+- **Keep only this** picks that photo and rejects the others in one step. Rejected photos are
+  hidden, and the Rejected filter brings them back. Esc returns to the grid with all of them
+  still selected.
+
+## Glint 0.19.0
 
 - **Stacks.** Group photos that belong together, like a burst or a few tries at the same shot,
   so they show as one thumbnail. Select two or more and choose **Stack photos** (right-click, or

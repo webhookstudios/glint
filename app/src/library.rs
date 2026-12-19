@@ -443,6 +443,10 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
         s.actions.push(Action::OpenPaste);
         ui.close();
     }
+    if n > 1 && ui.button(format!("{}  Compare", icons::COLUMNS)).on_hover_text("Look at two to four selected photos side by side (C)").clicked() {
+        s.actions.push(Action::OpenCompare);
+        ui.close();
+    }
     if n > 1 && ui.button(format!("{}  Stack photos", icons::STACK_SIMPLE)).on_hover_text("Group the selected photos under the first (Ctrl+G)").clicked() {
         s.actions.push(Action::StackSelected);
         ui.close();

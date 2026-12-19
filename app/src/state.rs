@@ -51,6 +51,11 @@ pub enum Action {
     OpenSync,
     /// Make a virtual copy of each photo the keys act on.
     MakeCopy,
+    /// Show the selected photos (two to four) side by side.
+    OpenCompare,
+    CloseCompare,
+    /// Pick this photo of the compared ones and reject the rest.
+    KeepOnly(i64),
     /// Group the selected photos into one stack, topped by the first.
     StackSelected,
     Unstack,
@@ -160,6 +165,7 @@ pub struct Studio {
     pub sync: Option<SyncJob>,
     pub toast: Option<Toast>,
     /// Photos in each stack (top photo id to count), counting ones hidden by a closed stack.
+    pub compare: Option<crate::compare::CompareView>,
     pub stack_sizes: HashMap<i64, usize>,
     /// Stacks shown open. The others show only their top photo.
     pub open_stacks: HashSet<i64>,
@@ -215,6 +221,7 @@ impl Studio {
             export: None,
             sync: None,
             toast: None,
+            compare: None,
             stack_sizes: HashMap::new(),
             open_stacks: HashSet::new(),
             undo_steps: Vec::new(),
@@ -329,6 +336,12 @@ impl Studio {
         self.albums = self.catalog.albums();
         let ids: HashSet<i64> = self.photos.iter().map(|p| p.id).collect();
         self.selected.retain(|id| ids.contains(id));
+        if let Some(c) = self.compare.as_mut() {
+            c.ids.retain(|i| ids.contains(i));
+            if c.ids.len() < 2 {
+                self.compare = None;
+            }
+        }
         if self.active.is_some_and(|a| !ids.contains(&a)) {
             self.active = self.selected.iter().next().copied();
         }
@@ -879,6 +892,39 @@ impl Studio {
                 let n = self.catalog.auto_stack(&pool, 2);
                 self.refresh();
                 self.say(if n == 0 { "No bursts found (shots within 2 seconds of each other)".to_string() } else { format!("Made {} from bursts", plural(n, "stack", "stacks")) });
+            }
+            Action::OpenCompare => {
+                let mut ids: Vec<i64> = self.photos.iter().filter(|p| self.selected.contains(&p.id)).map(|p| p.id).collect();
+                if ids.len() < 2 {
+                    self.say("Select two to four photos to compare (Ctrl+click)");
+                } else {
+                    if ids.len() > crate::compare::MAX {
+                        ids.truncate(crate::compare::MAX);
+                        self.say(format!("Compare shows {} at a time. Showing the first {}", crate::compare::MAX, crate::compare::MAX));
+                    }
+                    self.save_dev(true);
+                    self.dev = None;
+                    self.viewer = None;
+                    self.select_only(ids[0]);
+                    self.compare = Some(crate::compare::CompareView::new(ids));
+                }
+            }
+            Action::CloseCompare => {
+                if let Some(c) = self.compare.take() {
+                    self.selected = c.ids.iter().copied().filter(|i| self.index_of(*i).is_some()).collect();
+                    self.scroll_to = self.active;
+                }
+            }
+            Action::KeepOnly(keep) => {
+                if let Some(c) = self.compare.take() {
+                    let others: Vec<i64> = c.ids.iter().copied().filter(|i| *i != keep).collect();
+                    self.catalog.set_flag(&[keep], 1);
+                    self.catalog.set_flag(&others, -1);
+                    self.refresh();
+                    self.select_only(keep);
+                    self.scroll_to = Some(keep);
+                    self.say(format!("Kept one and rejected {}. Rejected photos are hidden; the Rejected filter shows them", plural(others.len(), "other", "others")));
+                }
             }
             Action::MakeCopy => {
                 self.save_dev(true);

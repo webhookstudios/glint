@@ -1498,6 +1498,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn compare_shows_up_to_four_photos_and_keeps_the_best() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-compare", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for n in ["a", "b", "c", "d", "e"] {
+            image::RgbImage::from_fn(60, 40, |x, y| image::Rgb([x as u8, y as u8, 80])).save(root.join(format!("photos/{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        sedge_kit::install_fonts(&ctx);
+        let mut s = Studio::with_paths(&ctx, paths);
+        let ids: Vec<i64> = s.photos.iter().map(|p| p.id).collect();
+
+        s.select_only(ids[0]);
+        s.apply_action(&ctx, Action::OpenCompare);
+        assert!(s.compare.is_none(), "one photo is nothing to compare");
+        s.selected = ids.iter().copied().collect();
+        s.apply_action(&ctx, Action::OpenCompare);
+        assert_eq!(s.compare.as_ref().unwrap().ids, ids[..4].to_vec(), "four at most");
+        assert_eq!((s.selected.len(), s.active), (1, Some(ids[0])), "the first one has the focus");
+
+        // It draws (with nothing loaded yet) and keys act on the focused photo.
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| crate::compare::show(ui, &mut s));
+        out.textures_delta.clear();
+        s.select_only(ids[1]);
+        s.apply_action(&ctx, Action::Rate(4));
+        assert_eq!(s.photo(ids[1]).unwrap().rating, 4);
+        assert_eq!(s.photo(ids[0]).unwrap().rating, 0);
+
+        // Rejecting one drops it out of the comparison; down to one photo, it closes.
+        s.apply_action(&ctx, Action::Flag(-1));
+        assert_eq!(s.compare.as_ref().unwrap().ids.len(), 3);
+
+        // Keep only one: it is picked, the others rejected, and the view closes.
+        s.apply_action(&ctx, Action::KeepOnly(ids[2]));
+        assert!(s.compare.is_none());
+        assert_eq!(s.catalog.photo(ids[2]).unwrap().flag, 1);
+        assert_eq!((s.catalog.photo(ids[0]).unwrap().flag, s.catalog.photo(ids[3]).unwrap().flag), (-1, -1));
+        assert_eq!(s.catalog.photo(ids[4]).unwrap().flag, 0, "photos not in the comparison are left alone");
+        assert_eq!(s.active, Some(ids[2]));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn frame_events(ctx: &egui::Context, s: &mut Studio, events: Vec<egui::Event>) -> Rect {
         let mut central = Rect::NOTHING;
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))), events, ..Default::default() };

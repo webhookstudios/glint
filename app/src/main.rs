@@ -6,6 +6,7 @@ mod app;
 mod assistant_ui;
 mod check;
 mod chrome;
+mod compare;
 mod dev;
 mod export_ui;
 mod develop_ui;
