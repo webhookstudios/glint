@@ -32,9 +32,12 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let menu = kit::icon_button(ui, icons::LIST, "Menu");
             egui::Popup::menu(&menu).show(|ui| {
-                if kit::theme_picker(ui, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
-                    s.settings.save(&s.paths.config);
-                }
+                // Themes take a lot of room, so they start folded away.
+                egui::CollapsingHeader::new(RichText::new(format!("{}  Themes", icons::PALETTE)).strong()).default_open(false).show(ui, |ui| {
+                    if kit::theme_picker(ui, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
+                        s.settings.save(&s.paths.config);
+                    }
+                });
                 if ui.checkbox(&mut s.settings.edit_copy, "Edit a copy, keep the original").on_hover_text("The first time you change a photo, Glint makes a virtual copy and edits that. Your file is never changed either way.").changed() {
                     s.settings.save(&s.paths.config);
                 }
@@ -149,6 +152,8 @@ pub fn show_status(ui: &mut Ui, s: &mut Studio) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().slider_width = 110.0;
+            // The circle on a slider grows with the row height; keep this one small.
+            ui.spacing_mut().interact_size.y = 16.0;
             let r = ui.add(egui::Slider::new(&mut s.settings.thumb, 110.0..=320.0).show_value(false));
             r.on_hover_text("Thumbnail size");
             ui.label(RichText::new(icons::SQUARES_FOUR).color(p.muted));

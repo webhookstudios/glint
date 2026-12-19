@@ -1,4 +1,11 @@
-# Glint 0.36.1
+# Glint 0.36.2
+
+- **The Themes part of the main menu folds away and starts folded.** Click Themes to open it (the
+  light, dark and system buttons and the theme swatches). The menu is much shorter without it.
+- **Fixed: the circle on the thumbnail size slider (bottom right of the grid) was too big.** It is
+  now a small handle that fits the slider.
+
+## Glint 0.36.1
 
 - **Shorter People list.** The ⋯ menu next to People now has **Unnamed groups: show those in at least**
   1, 2, 3, 5, 10, 20 or 50 photos. Pick a bigger number and the many small groups drop out of the

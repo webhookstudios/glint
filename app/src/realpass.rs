@@ -183,3 +183,21 @@ fn look_for_faces_in_a_slice_of_the_real_library() {
     println!("scanned in {:?}: {} faces, {} groups ({} with 2+ photos), biggest {:?}", t.elapsed(), faces, s.people.len(), s.people.iter().filter(|p| p.photos > 1).count(), s.people.iter().map(|p| p.photos).max());
     assert!(s.face_job.is_none());
 }
+
+#[test]
+fn the_status_bar_slider_has_a_small_handle() {
+    let Some(snap) = std::env::var_os("GLINT_SNAPSHOT_DIR").map(std::path::PathBuf::from) else { return };
+    let root = std::env::temp_dir().join(format!("glint-test-{}-status", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ctx = ctx_with_theme();
+    let mut s = Studio::with_paths(&ctx, Paths::under(&root));
+    let mut r = crate::snapshot::Raster::default();
+    let mut last = None;
+    for _ in 0..3 {
+        last = Some(frame(&ctx, &mut s, &mut r, Vec2::new(900.0, 40.0), |ui, s| {
+            egui::Panel::bottom("st").exact_size(32.0).show(ui, |ui| crate::chrome::show_status(ui, s));
+        }));
+    }
+    r.draw(&ctx, last.as_ref().unwrap(), (900, 40)).save(snap.join("status.png")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+}
