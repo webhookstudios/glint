@@ -841,12 +841,13 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
                 grading(ui, e);
             }
             3 => {
-                if head(ui, "Detail", e.clarity != 0.0 || e.sharpen != 0.0 || e.noise != 0.0 || e.defringe != 0.0) {
-                    (e.clarity, e.sharpen, e.noise, e.defringe) = (0.0, 0.0, 0.0, 0.0);
+                if head(ui, "Detail", e.clarity != 0.0 || e.sharpen != 0.0 || e.noise != 0.0 || e.noise_color != 0.0 || e.defringe != 0.0) {
+                    (e.clarity, e.sharpen, e.noise, e.noise_color, e.defringe) = (0.0, 0.0, 0.0, 0.0, 0.0);
                 }
                 slider(ui, "Clarity", &mut e.clarity, -100.0..=100.0, 1.0, 0);
                 slider(ui, "Sharpening", &mut e.sharpen, 0.0..=100.0, 1.0, 0);
                 slider(ui, "Noise reduction", &mut e.noise, 0.0..=100.0, 1.0, 0);
+                slider(ui, "Color noise", &mut e.noise_color, 0.0..=100.0, 1.0, 0);
                 slider(ui, "Remove halos", &mut e.defringe, 0.0..=100.0, 1.0, 0);
             }
             _ => {

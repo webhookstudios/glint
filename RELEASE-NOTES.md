@@ -1,4 +1,16 @@
-# Glint 0.32.1
+# Glint 0.33.0
+
+- **Better noise reduction.** The Noise reduction slider now compares small patches of the
+  picture and averages only places that look alike, so grain in skies and walls calms down while
+  edges, thin lines and texture stay. Before, it blurred everything that was not a strong edge.
+- **New Color noise slider** (Detail section) for the colored speckle in dark, high-ISO shots. It
+  smooths color only and keeps color edges.
+- Works in Develop, exports, copy and paste of settings, and the assistant. Existing photos with
+  noise reduction set look cleaner than before; photos without it are unchanged.
+- No downloads: it runs on your computer with no model. On a test photo with strong added grain,
+  an 8-megapixel picture took about a third of a second.
+
+## Glint 0.32.1
 
 - **Subject masks with people, retuned** on 45 of your photos that the sky model sees people in.
   Pictures where people take up under 3% (was 2%) are treated as having no people: below that the

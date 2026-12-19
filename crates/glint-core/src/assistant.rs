@@ -262,7 +262,7 @@ pub fn tools_schema() -> Value {
                                 "preset": { "type": "string", "enum": develop::builtin_presets().iter().map(|p| p.name).collect::<Vec<_>>() },
                                 "exposure": { "type": "number" }, "contrast": { "type": "number" }, "highlights": { "type": "number" }, "shadows": { "type": "number" },
                                 "whites": { "type": "number" }, "blacks": { "type": "number" }, "temp": { "type": "number" }, "tint": { "type": "number" },
-                                "vibrance": { "type": "number" }, "saturation": { "type": "number" }, "sharpen": { "type": "number" }, "noise": { "type": "number" },
+                                "vibrance": { "type": "number" }, "saturation": { "type": "number" }, "sharpen": { "type": "number" }, "noise": { "type": "number" }, "noise_color": { "type": "number" },
                                 "vignette": { "type": "number" }, "angle": { "type": "number" }, "bw": { "type": "boolean" },
                                 "clarity": { "type": "number", "description": "Local contrast, -100 to 100" },
                                 "curve_contrast": { "type": "number", "description": "S-curve strength on the tone curve, -100 to 100" },
@@ -410,9 +410,9 @@ pub struct Proposal {
     pub steps: Vec<Step>,
 }
 
-const EDIT_FIELDS: [(&str, f32, f32); 23] = [
+const EDIT_FIELDS: [(&str, f32, f32); 24] = [
     ("exposure", -5.0, 5.0), ("contrast", -100.0, 100.0), ("highlights", -100.0, 100.0), ("shadows", -100.0, 100.0), ("whites", -100.0, 100.0), ("blacks", -100.0, 100.0),
-    ("temp", -200.0, 200.0), ("tint", -200.0, 200.0), ("vibrance", -100.0, 100.0), ("saturation", -100.0, 100.0), ("sharpen", 0.0, 100.0), ("noise", 0.0, 100.0),
+    ("temp", -200.0, 200.0), ("tint", -200.0, 200.0), ("vibrance", -100.0, 100.0), ("saturation", -100.0, 100.0), ("sharpen", 0.0, 100.0), ("noise", 0.0, 100.0), ("noise_color", 0.0, 100.0),
     ("vignette", -100.0, 100.0), ("angle", -45.0, 45.0),
     ("clarity", -100.0, 100.0), ("curve_contrast", -100.0, 100.0), ("grade_balance", -100.0, 100.0),
     ("shadows_hue", 0.0, 360.0), ("shadows_tint", 0.0, 100.0), ("midtones_hue", 0.0, 360.0), ("midtones_tint", 0.0, 100.0),
@@ -466,7 +466,7 @@ pub fn apply_edit_change(base: &Edit, c: &EditChange) -> Edit {
         let slot = match k.as_str() {
             "exposure" => &mut e.exposure, "contrast" => &mut e.contrast, "highlights" => &mut e.highlights, "shadows" => &mut e.shadows,
             "whites" => &mut e.whites, "blacks" => &mut e.blacks, "temp" => &mut e.temp, "tint" => &mut e.tint, "vibrance" => &mut e.vibrance,
-            "saturation" => &mut e.saturation, "sharpen" => &mut e.sharpen, "noise" => &mut e.noise, "vignette" => &mut e.vignette, "angle" => &mut e.angle,
+            "saturation" => &mut e.saturation, "sharpen" => &mut e.sharpen, "noise" => &mut e.noise, "noise_color" => &mut e.noise_color, "vignette" => &mut e.vignette, "angle" => &mut e.angle,
             "clarity" => &mut e.clarity, "grade_balance" => &mut e.grade_balance,
             "shadows_hue" => &mut e.grade[0][0], "shadows_tint" => &mut e.grade[0][1],
             "midtones_hue" => &mut e.grade[1][0], "midtones_tint" => &mut e.grade[1][1],

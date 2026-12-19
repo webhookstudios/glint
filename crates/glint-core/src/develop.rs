@@ -46,8 +46,10 @@ pub struct Edit {
     pub curves: [Vec<[f32; 2]>; 4],
     /// 0 to 100
     pub sharpen: f32,
-    /// 0 to 100
+    /// 0 to 100: smooths grain in brightness while keeping edges and texture.
     pub noise: f32,
+    /// 0 to 100: smooths blotches and speckles of color noise.
+    pub noise_color: f32,
     pub vignette: f32,
     /// Crop as x, y, width, height, each 0 to 1 of the turned and straightened picture.
     pub crop: Option<[f32; 4]>,
@@ -91,6 +93,7 @@ impl Default for Edit {
             curves: Default::default(),
             sharpen: 0.0,
             noise: 0.0,
+            noise_color: 0.0,
             vignette: 0.0,
             crop: None,
             angle: 0.0,
@@ -179,6 +182,7 @@ impl Edit {
             e.clarity = from.clarity;
             e.sharpen = from.sharpen;
             e.noise = from.noise;
+            e.noise_color = from.noise_color;
             e.defringe = from.defringe;
         }
         if p.effects {
@@ -205,12 +209,12 @@ impl Edit {
 
     /// A few words saying what differs between two edits, for the history list.
     pub fn describe_change(&self, to: &Edit) -> String {
-        let nums: [(&str, f32, f32, usize); 23] = [
+        let nums: [(&str, f32, f32, usize); 24] = [
             ("Exposure", self.exposure, to.exposure, 2), ("Contrast", self.contrast, to.contrast, 0), ("Highlights", self.highlights, to.highlights, 0),
             ("Shadows", self.shadows, to.shadows, 0), ("Whites", self.whites, to.whites, 0), ("Blacks", self.blacks, to.blacks, 0),
             ("Temperature", self.temp, to.temp, 0), ("Tint", self.tint, to.tint, 0), ("Vibrance", self.vibrance, to.vibrance, 0),
             ("Saturation", self.saturation, to.saturation, 0), ("Clarity", self.clarity, to.clarity, 0), ("Sharpening", self.sharpen, to.sharpen, 0),
-            ("Noise reduction", self.noise, to.noise, 0), ("Vignette", self.vignette, to.vignette, 0), ("Straighten", self.angle, to.angle, 1), ("Vertical perspective", self.persp_v, to.persp_v, 0), ("Horizontal perspective", self.persp_h, to.persp_h, 0), ("Distortion", self.lens_distortion, to.lens_distortion, 0), ("Color fringing", self.lens_ca, to.lens_ca, 0), ("Defringe", self.defringe, to.defringe, 0),
+            ("Noise reduction", self.noise, to.noise, 0), ("Color noise", self.noise_color, to.noise_color, 0), ("Vignette", self.vignette, to.vignette, 0), ("Straighten", self.angle, to.angle, 1), ("Vertical perspective", self.persp_v, to.persp_v, 0), ("Horizontal perspective", self.persp_h, to.persp_h, 0), ("Distortion", self.lens_distortion, to.lens_distortion, 0), ("Color fringing", self.lens_ca, to.lens_ca, 0), ("Defringe", self.defringe, to.defringe, 0),
             ("Balance", self.grade_balance, to.grade_balance, 0), ("", 0.0, 0.0, 0), ("", 0.0, 0.0, 0),
         ];
         let mut parts: Vec<String> = nums.iter().filter(|n| !n.0.is_empty() && n.1 != n.2).map(|n| format!("{} {:+.*}", n.0, n.3, n.2)).collect();
@@ -954,14 +958,92 @@ fn long_edge_scale(img: &RgbaImage) -> f32 {
     (img.width().max(img.height()) as f32 / 1800.0).clamp(0.4, 4.0)
 }
 
+/// Smooths grain in brightness with a non-local average: each pixel is replaced by a mix of
+/// nearby pixels whose surroundings look like its own, so edges and texture stay while flat
+/// grainy areas calm down. Only brightness changes; colors are left to `denoise_color`.
 fn denoise(img: &mut RgbaImage, amount: f32) {
-    let b = blur(img, (1.2 * long_edge_scale(img)).max(0.8) + amount / 100.0);
-    let a = amount / 100.0 * 0.9;
+    const PAD: usize = 4;
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let search: i32 = if amount > 55.0 { 3 } else { 2 };
+    let strength = (amount / 100.0 * 30.0).max(1.0);
+    let inv_h2 = 1.0 / (strength * strength);
+    // weight as a function of (patch difference / h^2), in 1/16 steps up to 8.
+    let lut: Vec<f32> = (0..=128).map(|i| (-(i as f32) / 16.0).exp()).collect();
+    let pw = w + 2 * PAD;
+    let mut y = vec![0f32; pw * (h + 2 * PAD)];
+    let raw = img.as_raw();
+    for py in 0..h + 2 * PAD {
+        let sy = py.saturating_sub(PAD).min(h - 1);
+        for px in 0..pw {
+            let sx = px.saturating_sub(PAD).min(w - 1);
+            let i = (sy * w + sx) * 4;
+            y[py * pw + px] = 0.299 * raw[i] as f32 + 0.587 * raw[i + 1] as f32 + 0.114 * raw[i + 2] as f32;
+        }
+    }
+    let deltas: Vec<f32> = (0..h)
+        .into_par_iter()
+        .flat_map_iter(|row| {
+            let y = &y;
+            let lut = &lut;
+            (0..w).map(move |x| {
+                let (cx, cy) = (x + PAD, row + PAD);
+                let mut centre = [0f32; 9];
+                for (k, c) in centre.iter_mut().enumerate() {
+                    *c = y[(cy + k / 3 - 1) * pw + cx + k % 3 - 1];
+                }
+                let (mut sum, mut wsum, mut wmax) = (0f32, 0f32, 0f32);
+                for dy in -search..=search {
+                    for dx in -search..=search {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let (nx, ny) = ((cx as i32 + dx) as usize, (cy as i32 + dy) as usize);
+                        let mut d2 = 0f32;
+                        for (k, c) in centre.iter().enumerate() {
+                            let v = y[(ny + k / 3 - 1) * pw + nx + k % 3 - 1];
+                            d2 += (c - v) * (c - v);
+                        }
+                        let bin = (d2 / 9.0 * inv_h2 * 16.0) as usize;
+                        let wgt = if bin >= lut.len() { 0.0 } else { lut[bin] };
+                        sum += wgt * y[ny * pw + nx];
+                        wsum += wgt;
+                        wmax = wmax.max(wgt);
+                    }
+                }
+                // The pixel itself counts as much as its best match.
+                let wc = wmax.max(0.05);
+                let own = y[cy * pw + cx];
+                ((sum + wc * own) / (wsum + wc)) - own
+            })
+        })
+        .collect();
+    img.par_chunks_mut(4).zip(deltas.par_iter()).for_each(|(p, d)| {
+        for v in &mut p[..3] {
+            *v = (*v as f32 + d).clamp(0.0, 255.0) as u8;
+        }
+    });
+}
+
+/// Smooths blotches and speckles of color noise: the color of each pixel is blended toward the
+/// color of its neighbourhood, except at real edges, where the color change is kept.
+fn denoise_color(img: &mut RgbaImage, amount: f32) {
+    let b = blur(img, (1.5 * long_edge_scale(img)).max(1.5) + amount / 100.0 * 5.0);
+    let a = (amount / 100.0).clamp(0.0, 1.0);
     img.par_chunks_mut(4).zip(b.as_raw().par_chunks(4)).for_each(|(p, q)| {
-        let d = ((p[0] as f32 - q[0] as f32).abs() + (p[1] as f32 - q[1] as f32).abs() + (p[2] as f32 - q[2] as f32).abs()) / (3.0 * 255.0);
-        let w = a * (1.0 - smooth(0.02, 0.14, d));
+        let luma = |c: &[u8]| 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+        let (yp, yq) = (luma(p), luma(q));
+        let mut dc = 0f32;
         for i in 0..3 {
-            p[i] = (p[i] as f32 + (q[i] as f32 - p[i] as f32) * w + 0.5) as u8;
+            dc += ((p[i] as f32 - yp) - (q[i] as f32 - yq)).abs();
+        }
+        let guard = (1.0 - smooth(70.0, 170.0, dc)) * (1.0 - smooth(30.0, 90.0, (yp - yq).abs()));
+        let w = a * guard;
+        for i in 0..3 {
+            let chroma = (p[i] as f32 - yp) * (1.0 - w) + (q[i] as f32 - yq) * w;
+            p[i] = (yp + chroma).clamp(0.0, 255.0) as u8;
         }
     });
 }
@@ -1010,6 +1092,9 @@ pub fn color(src: &RgbaImage, e: &Edit) -> RgbaImage {
     });
     if e.defringe > 0.0 {
         crate::lens::defringe(&mut out, e.defringe);
+    }
+    if e.noise_color > 0.0 {
+        denoise_color(&mut out, e.noise_color);
     }
     if e.noise > 0.0 {
         denoise(&mut out, e.noise);
@@ -1183,6 +1268,78 @@ mod tests {
         let cropped = geometry(&src, &Edit { crop: Some([x, y, w, h]), ..e }, true);
         assert!(cropped.pixels().all(|p| p.0[3] == 255), "inscribed crop still shows empty corners");
         assert!((w / h * 100.0 / 60.0 - 100.0 / 60.0).abs() < 0.01);
+    }
+
+    /// A flat two-tone picture with grain: brightness noise and color noise from a fixed sequence.
+    fn grainy(luma_noise: f32, color_noise: f32) -> (RgbaImage, RgbaImage) {
+        let (w, h) = (96u32, 64u32);
+        let mut seed = 12345u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 8) as f32 / 16777216.0) * 2.0 - 1.0
+        };
+        let clean = RgbaImage::from_fn(w, h, |x, _| if x < w / 2 { Rgba([90, 100, 110, 255]) } else { Rgba([170, 160, 150, 255]) });
+        let noisy = RgbaImage::from_fn(w, h, |x, y| {
+            let c = clean.get_pixel(x, y).0;
+            let l = rnd() * luma_noise;
+            let ch = [rnd() * color_noise, rnd() * color_noise, rnd() * color_noise];
+            Rgba([0, 1, 2].map(|i| (c[i] as f32 + l + ch[i]).clamp(0.0, 255.0) as u8).into_iter().chain([255]).collect::<Vec<u8>>().try_into().unwrap())
+        });
+        (clean, noisy)
+    }
+
+    fn mse(a: &RgbaImage, b: &RgbaImage) -> f32 {
+        let mut t = 0f32;
+        for (p, q) in a.pixels().zip(b.pixels()) {
+            for i in 0..3 {
+                t += (p.0[i] as f32 - q.0[i] as f32).powi(2);
+            }
+        }
+        t / (a.width() * a.height() * 3) as f32
+    }
+
+    #[test]
+    fn noise_reduction_calms_grain_and_keeps_edges() {
+        let (clean, noisy) = grainy(30.0, 0.0);
+        let mut out = noisy.clone();
+        denoise(&mut out, 60.0);
+        assert!(mse(&clean, &out) < mse(&clean, &noisy) * 0.35, "{} vs {}", mse(&clean, &out), mse(&clean, &noisy));
+        // The step between the two halves is still there, close to its full height of 80.
+        let mean = |img: &RgbaImage, x0: u32, x1: u32| {
+            let mut t = 0f32;
+            let mut n = 0f32;
+            for y in 8..56 {
+                for x in x0..x1 {
+                    t += img.get_pixel(x, y).0[0] as f32;
+                    n += 1.0;
+                }
+            }
+            t / n
+        };
+        let step = mean(&out, 50, 54) - mean(&out, 42, 46);
+        assert!(step > 70.0, "step {step}");
+    }
+
+    #[test]
+    fn color_noise_reduction_smooths_color_but_not_a_colored_edge() {
+        let (clean, noisy) = grainy(0.0, 36.0);
+        let mut out = noisy.clone();
+        denoise_color(&mut out, 70.0);
+        // Color noise only: compare the color part (each channel minus brightness).
+        let chroma = |img: &RgbaImage| {
+            RgbaImage::from_fn(img.width(), img.height(), |x, y| {
+                let p = img.get_pixel(x, y).0;
+                let l = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+                Rgba([0, 1, 2].map(|i| (128.0 + p[i] as f32 - l).clamp(0.0, 255.0) as u8).into_iter().chain([255]).collect::<Vec<u8>>().try_into().unwrap())
+            })
+        };
+        let (cc, cn, co) = (chroma(&clean), chroma(&noisy), chroma(&out));
+        assert!(mse(&cc, &co) < mse(&cc, &cn) * 0.3, "{} vs {}", mse(&cc, &co), mse(&cc, &cn));
+        let (l, r) = (out.get_pixel(30, 30).0, out.get_pixel(66, 30).0);
+        assert!(l[2] > l[0] && r[0] > r[2], "the blue-ish left and orange-ish right keep their colors");
+        let mut e = Edit::default();
+        e.noise_color = 0.0;
+        assert_eq!(render(&noisy, &e), render(&noisy, &Edit::default()));
     }
 
     #[test]
