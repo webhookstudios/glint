@@ -5,6 +5,7 @@ use std::ops::RangeInclusive;
 
 use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use glint_core::develop::{self, Edit, HSL_BANDS};
+use glint_core::proof::Target;
 use sedge_kit::{self as kit, icons};
 
 use crate::dev::{Aspect, Compare, Dev, Handle, Pane, drag_crop, fit_aspect};
@@ -45,6 +46,7 @@ pub fn show_bar(ui: &mut Ui, s: &mut Studio) {
         if kit::icon_button(ui, icons::WARNING, if dev.clip { "Hide clipping warning (J)" } else { "Show where the picture is blown out (red) or pure black (blue) (J)" }).clicked() {
             dev.clip = !dev.clip;
         }
+        proof_controls(ui, dev, &mut s.settings, &s.paths.config, &mut s.actions);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if kit::suggested_button(ui, "Done").clicked() {
                 leave = true;
@@ -59,6 +61,55 @@ pub fn show_bar(ui: &mut Ui, s: &mut Studio) {
     }
     if leave {
         s.actions.push(Action::LeaveDevelop);
+    }
+}
+
+/// The soft-proofing button, and when it is on, the profile menu and the out-of-range switch.
+fn proof_controls(ui: &mut Ui, dev: &mut crate::dev::Dev, settings: &mut glint_core::settings::Settings, config: &std::path::Path, actions: &mut Vec<Action>) {
+    let p = kit::palette(ui.ctx());
+    let target = Target::from_id(&settings.proof).unwrap_or(Target::Srgb);
+    let on = dev.proof.is_some();
+    if tool_toggle(ui, on, icons::PRINTER, if on { "Stop soft proofing (Y)" } else { "Soft proof: see the picture the way a printer or another color space would show it (Y)" }).clicked() {
+        dev.proof = if on { None } else { Some(target.clone()) };
+    }
+    if !on {
+        return;
+    }
+    let mut chosen: Option<Target> = None;
+    let mut browse = false;
+    egui::ComboBox::from_id_salt("proof-target").selected_text(target.label()).width(170.0).show_ui(ui, |ui| {
+        for t in Target::BUILT_IN {
+            if ui.selectable_label(t == target, t.label()).clicked() {
+                chosen = Some(t);
+            }
+        }
+        let found = glint_core::proof::installed_profiles();
+        if !found.is_empty() {
+            ui.separator();
+            ui.label(RichText::new("On this computer").small().color(p.muted));
+            for t in found {
+                if ui.selectable_label(t == target, t.label()).clicked() {
+                    chosen = Some(t);
+                }
+            }
+        }
+        ui.separator();
+        if ui.button("Choose a profile file…").clicked() {
+            browse = true;
+            ui.close();
+        }
+    });
+    ui.checkbox(&mut dev.gamut, "Mark colors it can't show").on_hover_text("Grey over colors the profile cannot reproduce. A profile wider than sRGB, like Display P3, can show everything an sRGB picture has.");
+    if let Some(e) = &dev.proof_err {
+        ui.label(RichText::new(e).small().color(Color32::from_rgb(220, 90, 80)));
+    }
+    if let Some(t) = chosen {
+        settings.proof = t.id();
+        settings.save(config);
+        dev.proof = Some(t);
+    }
+    if browse {
+        actions.push(Action::ChooseProfile);
     }
 }
 
@@ -130,6 +181,9 @@ pub fn show_canvas(ui: &mut Ui, s: &mut Studio) {
             ui.painter().image(after.id(), r, FULL_UV, tint);
             if dev.clip && let Some(c) = &dev.clip_tex {
                 ui.painter().image(c.id(), r, FULL_UV, Color32::WHITE);
+            }
+            if dev.proof.is_some() && dev.gamut && let Some(g) = &dev.gamut_tex {
+                ui.painter().image(g.id(), r, FULL_UV, Color32::WHITE);
             }
         }
     }
@@ -1537,6 +1591,46 @@ mod tests {
         s.apply_action(&ctx, Action::Unstack);
         assert_eq!(s.photos.len(), 4);
         assert!(s.photos.iter().all(|p| p.stack.is_none()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn soft_proofing_draws_through_a_profile_marks_what_it_cannot_show_and_reports_a_bad_file() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-proof", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        image::RgbImage::from_fn(200, 120, |x, _| image::Rgb([(x % 2 * 255) as u8, 255, 0])).save(root.join("photos/a.png")).unwrap();
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let mut s = Studio::with_paths(&ctx, paths);
+        let id = s.photos[0].id;
+        s.apply_action(&ctx, Action::Develop(id));
+        let wait = |ctx: &egui::Context, s: &mut Studio, f: &dyn Fn(&Dev) -> bool| {
+            for _ in 0..300 {
+                frame(ctx, s, 1280.0);
+                if f(s.dev.as_ref().unwrap()) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("develop never got there");
+        };
+        wait(&ctx, &mut s, &|d| d.after.is_some());
+        assert!(s.dev.as_ref().unwrap().gamut_tex.is_none(), "no proofing, no marks");
+        // A wide profile shows everything: drawn, nothing marked.
+        s.dev.as_mut().unwrap().proof = Some(glint_core::proof::Target::AdobeRgb);
+        wait(&ctx, &mut s, &|d| d.gamut_tex.is_some());
+        assert!(s.dev.as_ref().unwrap().proof_err.is_none());
+        // A file that is not a profile says so instead of failing quietly.
+        let bad = root.join("bad.icc");
+        std::fs::write(&bad, b"nope").unwrap();
+        s.dev.as_mut().unwrap().proof = Some(glint_core::proof::Target::File(bad));
+        wait(&ctx, &mut s, &|d| d.proof_err.is_some());
+        s.dev.as_mut().unwrap().proof = None;
+        wait(&ctx, &mut s, &|d| d.proof_err.is_none() && d.gamut_tex.is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 

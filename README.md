@@ -8,7 +8,7 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.23)
+## What works today (0.24)
 
 ### Library
 
@@ -43,6 +43,7 @@ original entry stays as it was (turn off with **Edit a copy** in the main menu).
 - **Local edits** (M): brush, linear, radial, sky, subject, brightness-range and color-range masks,
   each with its own tone and color sliders; invert, show the mask. **Spot removal** heals or clones
   round patches, with a movable source.
+- **Soft proofing** (Y): see the picture through sRGB, Display P3, Adobe RGB, or a printer's .icc profile, with the colors it can't show marked in grey
 - Before / split / after view, zoom and move, a clipping warning (J), and a filmstrip to jump to
   another photo
 - Undo and redo, a **History** list you can click through, and named **snapshots** of a photo's
@@ -71,7 +72,7 @@ a private file on this computer.
 
 ### Not yet
 
-Soft proofing, EXIF in non-JPEG exports, watching folders for new files, and a smarter sky and
+Exporting in another color space, EXIF in non-JPEG exports, watching folders for new files, and a smarter sky and
 subject finder (the current ones work from the picture itself and can guess wrong, so check Show
 mask). See [DEV-PLAN.md](DEV-PLAN.md), and [RELEASE-NOTES.md](RELEASE-NOTES.md) for every version.
 

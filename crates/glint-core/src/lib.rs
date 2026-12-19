@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod exifout;
 pub mod lens;
 pub mod persp;
+pub mod proof;
 pub mod develop;
 pub mod export;
 pub mod heic;

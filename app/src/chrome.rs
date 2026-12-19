@@ -209,6 +209,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Copy and paste settings", "Ctrl+Shift+C, Ctrl+Shift+V"),
         ("Choose what to paste", "Ctrl+Alt+V"),
         ("Sync settings onto the other selected photos", "Ctrl+Shift+S"),
+        ("Soft proof (see it as a printer would)", "Y (while editing)"),
         ("Compare two to four selected photos", "C"),
         ("Survey: see up to 24 selected photos at once", "N"),
         ("Make a virtual copy", "Ctrl+'"),

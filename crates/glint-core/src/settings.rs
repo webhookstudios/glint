@@ -58,6 +58,8 @@ pub struct Settings {
     pub sync_match: bool,
     /// Develop makes a virtual copy the first time an unedited photo is changed, and edits that.
     pub edit_copy: bool,
+    /// The last soft-proofing target (a `proof::Target` id).
+    pub proof: String,
     pub assistant_open: bool,
     /// "claude" or a preset id from the assistant.
     pub assistant_provider: String,
@@ -83,6 +85,7 @@ impl Default for Settings {
             sync: Default::default(),
             sync_match: false,
             edit_copy: true,
+            proof: "srgb".into(),
             assistant_open: false,
             assistant_provider: "claude".into(),
             assistant_model: String::new(),

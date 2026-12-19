@@ -1,4 +1,17 @@
-# Glint 0.23.0
+# Glint 0.24.0
+
+- **Soft proofing.** In Develop, press **Y** (or the printer button in the top bar) to see the
+  picture the way another color space or a printer would show it. Choose the target from the
+  menu that appears: sRGB, Display P3, Adobe RGB, any printer, paper or screen profiles found on
+  this computer, or **Choose a profile file…** for your own .icc file (RGB or CMYK).
+- **Mark colors it can't show** paints grey over colors the chosen profile cannot reproduce, so
+  you can see which parts of a picture will print duller before you print. Pictures are drawn
+  in sRGB, so a wider profile such as Display P3 or Adobe RGB shows everything and marks nothing;
+  the marks matter most for print (CMYK) profiles.
+- Proofing only changes what you see. Your edit, the saved photo and exports are not affected.
+  A file that is not a usable profile shows a message in the top bar.
+
+## Glint 0.23.0
 
 - **Survey.** Select a set of photos and press **N** (or right-click and choose **Survey**) to
   see up to 24 of them whole on one screen, laid out to fill the window. Click one to give it the

@@ -34,6 +34,10 @@ struct Request {
     fast: bool,
     /// Also measure color fringing on the full-size picture and report it.
     auto_ca: bool,
+    /// Show the picture the way this profile would reproduce it.
+    proof: Option<glint_core::proof::Target>,
+    /// Also mark the colors the profile cannot show.
+    gamut: bool,
 }
 
 pub struct Output {
@@ -47,6 +51,9 @@ pub struct Output {
     pub geo_small: Option<image::RgbaImage>,
     /// Size of the turned picture (what crop fractions refer to).
     pub canvas: (u32, u32),
+    /// Grey over the colors the proofing profile cannot show.
+    pub gamut: Option<egui::ColorImage>,
+    pub proof_err: Option<String>,
 }
 
 pub enum Msg {
@@ -82,7 +89,7 @@ pub struct Dev {
     tx: Sender<Request>,
     rx: Receiver<Msg>,
     serial: u64,
-    sent: Option<(Edit, bool, bool, bool, bool)>,
+    sent: Option<(Edit, bool, bool, bool, bool, Option<String>, bool)>,
     /// Show where the picture is blown out (red) or pure black (blue).
     pub clip: bool,
     /// Set by the Lens section's Auto button; the next render also measures color fringing.
@@ -92,6 +99,12 @@ pub struct Dev {
     pub snaps: Option<Vec<(i64, String, i64, Edit)>>,
     pub snap_name: String,
     pub clip_tex: Option<egui::TextureHandle>,
+    /// Soft proofing: the profile the picture is shown through (None = off), whether to mark
+    /// colors it cannot show, and the marks.
+    pub proof: Option<glint_core::proof::Target>,
+    pub gamut: bool,
+    pub gamut_tex: Option<egui::TextureHandle>,
+    pub proof_err: Option<String>,
     pub after: Option<egui::TextureHandle>,
     pub before: Option<egui::TextureHandle>,
     pub hist: Option<[[u32; 64]; 4]>,
@@ -147,6 +160,7 @@ impl Dev {
             let canvas_of = |e: &Edit| develop::turned_size(proxy.width(), proxy.height(), e);
             let mut before_key: Option<(Edit, bool)> = None;
             let mut geo_key: Option<(Edit, bool)> = None;
+            let mut proofer: Option<(String, Result<glint_core::proof::Proofer, String>)> = None;
             while let Ok(mut req) = req_rx.recv() {
                 while let Ok(newer) = req_rx.try_recv() {
                     req = newer;
@@ -157,7 +171,24 @@ impl Dev {
                 } else {
                     develop::render_with_pre(base, &req.edit, true)
                 };
-                let (after, mask_src) = after;
+                let (mut after, mask_src) = after;
+                let (mut gamut, mut proof_err) = (None, None);
+                if let Some(t) = &req.proof {
+                    let id = t.id();
+                    if proofer.as_ref().is_none_or(|(k, _)| *k != id) {
+                        proofer = Some((id, glint_core::proof::Proofer::new(t)));
+                    }
+                    match &proofer.as_ref().unwrap().1 {
+                        Ok(pr) => {
+                            let (img, warn) = pr.apply(&after);
+                            after = img;
+                            if req.gamut {
+                                gamut = Some(to_color(&warn));
+                            }
+                        }
+                        Err(e) => proof_err = Some(e.clone()),
+                    }
+                }
                 let hist = develop::histogram(&after);
                 let mut before = None;
                 if req.want_before && !req.fast {
@@ -179,7 +210,7 @@ impl Dev {
                     let turned = develop::geometry(&proxy, &Edit { rot90: req.edit.rot90, flip_h: req.edit.flip_h, flip_v: req.edit.flip_v, ..Edit::default() }, false);
                     let _ = out_tx.send(Msg::Ca(glint_core::lens::estimate_ca(&turned)));
                 }
-                let out = Output { serial: req.serial, after: to_color(&after), before, hist, mask_src, geo_small, canvas: canvas_of(&req.edit) };
+                let out = Output { serial: req.serial, after: to_color(&after), before, hist, mask_src, geo_small, canvas: canvas_of(&req.edit), gamut, proof_err };
                 if out_tx.send(Msg::Ready(Box::new(out))).is_err() {
                     return;
                 }
@@ -226,6 +257,10 @@ impl Dev {
             snaps: None,
             snap_name: String::new(),
             clip_tex: None,
+            proof: None,
+            gamut: true,
+            gamut_tex: None,
+            proof_err: None,
             last_change: Instant::now(),
             raw: photo.raw,
             preset_name: String::new(),
@@ -252,6 +287,8 @@ impl Dev {
             if o.serial == self.serial {
                 self.clip_tex = self.clip.then(|| ctx.load_texture(format!("dev-clip-{}", self.id), clip_overlay(&o.after), egui::TextureOptions::NEAREST));
                 self.after = Some(ctx.load_texture(format!("dev-after-{}", self.id), o.after, egui::TextureOptions::LINEAR));
+                self.gamut_tex = o.gamut.map(|g| ctx.load_texture(format!("dev-gamut-{}", self.id), g, egui::TextureOptions::NEAREST));
+                self.proof_err = o.proof_err;
                 self.hist = Some(o.hist);
                 self.mask_src = o.mask_src;
                 if o.geo_small.is_some() {
@@ -268,11 +305,11 @@ impl Dev {
         // While the pointer is down (a slider drag), draw a half-size picture so it keeps up.
         let fast = ctx.input(|i| i.pointer.any_down()) && self.edit != self.saved;
         // Turning the warning on or off asks for a fresh picture so the overlay can be made.
-        let key = (self.edit.clone(), self.crop_mode, want_before, fast, self.clip);
+        let key = (self.edit.clone(), self.crop_mode, want_before, fast, self.clip, self.proof.as_ref().map(|t| t.id()), self.gamut);
         let ca = std::mem::take(&mut self.want_ca);
         if (self.sent.as_ref() != Some(&key) || ca) && !self.failed {
             self.serial += 1;
-            let _ = self.tx.send(Request { serial: self.serial, edit: self.edit.clone(), crop_mode: self.crop_mode, want_before, fast, auto_ca: ca });
+            let _ = self.tx.send(Request { serial: self.serial, edit: self.edit.clone(), crop_mode: self.crop_mode, want_before, fast, auto_ca: ca, proof: self.proof.clone(), gamut: self.gamut });
             self.sent = Some(key);
         }
     }

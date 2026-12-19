@@ -99,6 +99,9 @@ impl GlintApp {
                 } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Z)) {
                     d.undo();
                 }
+                if i.key_pressed(Key::Y) && !i.modifiers.any() {
+                    d.proof = if d.proof.is_some() { None } else { Some(glint_core::proof::Target::from_id(&s.settings.proof).unwrap_or(glint_core::proof::Target::Srgb)) };
+                }
                 if i.key_pressed(Key::J) && !i.modifiers.any() {
                     d.clip = !d.clip;
                 }

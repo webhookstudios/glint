@@ -76,6 +76,8 @@ pub enum Action {
     StartExport,
     /// Ask before saving the open export over the photos' own files.
     AskReplace,
+    /// Pick an .icc file to proof against.
+    ChooseProfile,
     StartReplace,
     CancelExport,
     Quit,
@@ -87,6 +89,7 @@ pub enum Pick {
     ImportFolder,
     ImportFiles,
     ExportDir,
+    Profile,
 }
 
 pub enum Dialog {
@@ -519,6 +522,7 @@ impl Studio {
                 Pick::ImportFolder => d.set_title("Choose a folder of photos").pick_folder().into_iter().collect(),
                 Pick::ImportFiles => d.set_title("Choose photos").add_filter("Photos", &glint_core::PICTURE_EXTS.iter().chain(glint_core::RAW_EXTS).copied().collect::<Vec<_>>()).pick_files().unwrap_or_default(),
                 Pick::ExportDir => d.set_title("Save exported photos to").pick_folder().into_iter().collect(),
+                Pick::Profile => d.set_title("Choose a color profile").add_filter("Color profiles", &["icc", "icm"]).pick_file().into_iter().collect(),
             };
             let _ = tx.send(got);
             ctx2.request_repaint();
@@ -545,6 +549,16 @@ impl Studio {
             Pick::ExportDir => {
                 if let Some(f) = got.into_iter().next() {
                     self.settings.export.dir = f.to_string_lossy().into();
+                }
+            }
+            Pick::Profile => {
+                if let Some(f) = got.into_iter().next() {
+                    let t = glint_core::proof::Target::File(f);
+                    self.settings.proof = t.id();
+                    self.settings.save(&self.paths.config);
+                    if let Some(d) = self.dev.as_mut() {
+                        d.proof = Some(t);
+                    }
                 }
             }
         }
@@ -942,6 +956,7 @@ impl Studio {
                     self.start_export(ctx, ids, sheet);
                 }
             }
+            Action::ChooseProfile => self.pick(ctx, Pick::Profile),
             Action::AskReplace => {
                 if let Some(Dialog::Export { ids, .. }) = &self.dialog {
                     self.confirm_replace = Some(ids.clone());
