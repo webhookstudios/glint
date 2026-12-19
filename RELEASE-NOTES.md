@@ -1,4 +1,12 @@
-# Glint 0.22.0
+# Glint 0.23.0
+
+- **Survey.** Select a set of photos and press **N** (or right-click and choose **Survey**) to
+  see up to 24 of them whole on one screen, laid out to fill the window. Click one to give it the
+  focus, then rate, pick, reject or label it with the usual keys, or use the stars under each
+  picture. The cross takes a photo out of the survey without changing it. Esc returns to the grid
+  with everything still selected. For a closer look at a few, use Compare (C).
+
+## Glint 0.22.0
 
 - **Save as a copy or over the original.** The Export window has a new **Save as** choice. **A new
   copy** is the default, as before: new files go in the export folder. **Over the original**

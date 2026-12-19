@@ -1541,6 +1541,39 @@ mod tests {
     }
 
     #[test]
+    fn a_survey_shows_many_photos_and_lets_you_take_some_out() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-survey", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for n in 0..7 {
+            image::RgbImage::from_fn(60, 40, |x, y| image::Rgb([x as u8, y as u8, 80])).save(root.join(format!("photos/p{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let mut s = Studio::with_paths(&ctx, paths);
+        let ids: Vec<i64> = s.photos.iter().map(|p| p.id).collect();
+        s.select_only(ids[0]);
+        s.apply_action(&ctx, Action::OpenSurvey);
+        assert!(s.compare.is_none(), "one photo is no survey");
+        s.apply_action(&ctx, Action::SelectAll);
+        s.apply_action(&ctx, Action::OpenSurvey);
+        let v = s.compare.as_ref().unwrap();
+        assert!(v.survey && v.ids.len() == 7);
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| crate::compare::show(ui, &mut s));
+        out.textures_delta.clear();
+        s.select_only(ids[3]);
+        s.apply_action(&ctx, Action::Rate(5));
+        assert_eq!(s.photo(ids[3]).unwrap().rating, 5);
+        s.apply_action(&ctx, Action::CloseCompare);
+        assert!(s.compare.is_none() && s.selected.len() == 7);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn compare_shows_up_to_four_photos_and_keeps_the_best() {
         let root = std::env::temp_dir().join(format!("glint-test-{}-compare", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

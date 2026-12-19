@@ -10,6 +10,8 @@ use crate::state::{Action, Studio};
 use crate::widgets::{self, GOLD};
 
 pub const MAX: usize = 4;
+/// Most photos a survey shows at once.
+pub const SURVEY_MAX: usize = 24;
 const MAX_ZOOM: f32 = 8.0;
 
 /// The photos being compared, and the zoom and position they share.
@@ -18,11 +20,17 @@ pub struct CompareView {
     pub zoom: f32,
     /// Where the middle of the shared view is, as a fraction of each picture from its center.
     pub pan: Vec2,
+    /// A survey: many photos at once, each whole, with no shared zoom.
+    pub survey: bool,
 }
 
 impl CompareView {
     pub fn new(ids: Vec<i64>) -> Self {
-        Self { ids, zoom: 1.0, pan: Vec2::ZERO }
+        Self { ids, zoom: 1.0, pan: Vec2::ZERO, survey: false }
+    }
+
+    pub fn survey(ids: Vec<i64>) -> Self {
+        Self { survey: true, ..Self::new(ids) }
     }
 
     /// Zooms by `factor`, keeping the view inside the pictures.
@@ -47,6 +55,22 @@ pub fn grid_for(n: usize) -> (usize, usize) {
     }
 }
 
+/// Columns and rows that fit `n` equal cells into an area, with cells as square as it allows.
+pub fn survey_grid(n: usize, w: f32, h: f32) -> (usize, usize) {
+    let n = n.max(1);
+    let mut best = (n, 1, f32::MAX);
+    for cols in 1..=n {
+        let rows = n.div_ceil(cols);
+        let (cw, ch) = (w / cols as f32, h / rows as f32);
+        // Prefer big cells that are close to 4:3.
+        let score = -(cw.min(ch * 1.33)) + (cols * rows - n) as f32 * 0.01;
+        if score < best.2 {
+            best = (cols, rows, score);
+        }
+    }
+    (best.0, best.1)
+}
+
 /// The part of a picture to show: x, y, width and height as fractions.
 pub fn view_uv(zoom: f32, pan: Vec2) -> Rect {
     let half = 0.5 / zoom.max(1.0);
@@ -54,7 +78,94 @@ pub fn view_uv(zoom: f32, pan: Vec2) -> Rect {
     Rect::from_center_size(c, Vec2::splat(half * 2.0))
 }
 
+/// The survey: every selected photo whole on one screen, to see the whole set at once.
+fn show_survey(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    let Some(view) = s.compare.as_ref() else { return };
+    let ids = view.ids.clone();
+    egui::Panel::top("survey-bar")
+        .exact_size(44.0)
+        .frame(egui::Frame::new().fill(p.header_bg).inner_margin(Margin::symmetric(10, 4)).stroke(Stroke::new(1.0, p.line)))
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                if kit::icon_button(ui, icons::ARROW_LEFT, "Back to the grid (Esc)").clicked() {
+                    s.actions.push(Action::CloseCompare);
+                }
+                ui.label(RichText::new(format!("Survey of {} photos", ids.len())).strong());
+                ui.label(RichText::new("Click one, then rate, pick or reject it. The cross takes it out of the survey.").small().color(p.muted));
+            });
+        });
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(p.view_bg).inner_margin(Margin::same(8))).show(ui, |ui| {
+        let area = ui.max_rect();
+        let (cols, rows) = survey_grid(ids.len(), area.width(), area.height());
+        let gap = 6.0;
+        let cw = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
+        let ch = (area.height() - gap * (rows as f32 - 1.0)) / rows as f32;
+        let mut wanted: HashSet<i64> = HashSet::new();
+        let mut drop: Option<i64> = None;
+        for (n, id) in ids.iter().enumerate() {
+            let Some(photo) = s.photo(*id).cloned() else { continue };
+            wanted.insert(photo.id);
+            let (c, r) = (n % cols, n / cols);
+            let cell = Rect::from_min_size(Pos2::new(area.left() + c as f32 * (cw + gap), area.top() + r as f32 * (ch + gap)), Vec2::new(cw, ch));
+            let focused = s.active == Some(photo.id);
+            ui.painter().rect_filled(cell, CornerRadius::same(8), p.card_bg);
+            let resp = ui.interact(cell, ui.scope_id().with(("srv", photo.id)), Sense::click());
+            let tex = match s.loader.preview(&photo).map(|o| o.cloned()) {
+                Some(Some(t)) => Some(t),
+                _ => s.loader.thumb(&photo).and_then(|o| o.cloned()),
+            };
+            let strip_h = 22.0;
+            let fit = Rect::from_min_max(cell.min, Pos2::new(cell.right(), cell.bottom() - strip_h)).shrink(4.0);
+            if let Some(t) = tex {
+                let ta = t.resolution()[0] as f32 / t.resolution()[1].max(1) as f32;
+                let size = if fit.width() / fit.height().max(1.0) > ta { Vec2::new(fit.height() * ta, fit.height()) } else { Vec2::new(fit.width(), fit.width() / ta) };
+                let tint = if photo.flag < 0 { Color32::from_white_alpha(90) } else { Color32::WHITE };
+                ui.painter().image(t.id(), Rect::from_center_size(fit.center(), size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+            }
+            if resp.clicked() {
+                s.select_only(photo.id);
+            }
+            if focused {
+                ui.painter().rect_stroke(cell, CornerRadius::same(8), Stroke::new(2.5, p.accent), egui::StrokeKind::Inside);
+            }
+            let strip = Rect::from_min_max(Pos2::new(cell.left() + 6.0, cell.bottom() - strip_h), Pos2::new(cell.right() - 6.0, cell.bottom() - 1.0));
+            ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| {
+                ui.horizontal_centered(|ui| {
+                    if let Some(r) = widgets::rating_stars(ui, &format!("srv-stars-{}", photo.id), photo.rating, 10.0) {
+                        s.select_only(photo.id);
+                        s.actions.push(Action::Rate(r));
+                    }
+                    if photo.flag > 0 {
+                        ui.label(RichText::new(icons::FLAG).color(GOLD));
+                    }
+                    if let Some(col) = widgets::label_color(photo.label) {
+                        ui.label(RichText::new("●").color(col));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if kit::icon_button_sized(ui, icons::X, "Take out of the survey", 12.0, true, None).clicked() {
+                            drop = Some(photo.id);
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(d) = drop
+            && let Some(v) = s.compare.as_mut()
+        {
+            v.ids.retain(|i| *i != d);
+            if v.ids.len() < 2 {
+                s.actions.push(Action::CloseCompare);
+            }
+        }
+        s.loader.tidy(&HashSet::new(), &wanted);
+    });
+}
+
 pub fn show(ui: &mut Ui, s: &mut Studio) {
+    if s.compare.as_ref().is_some_and(|c| c.survey) {
+        return show_survey(ui, s);
+    }
     let p = kit::palette(ui.ctx());
     let Some(view) = s.compare.as_ref() else { return };
     let ids = view.ids.clone();
@@ -189,6 +300,16 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survey_cells_fill_a_wide_screen_without_much_waste() {
+        for n in [5usize, 9, 12, 24] {
+            let (c, r) = survey_grid(n, 1600.0, 900.0);
+            assert!(c * r >= n && c * r < n + c.max(r), "{n}: {c}x{r}");
+            assert!(c >= r, "a wide screen gets more columns than rows: {n}: {c}x{r}");
+        }
+        assert_eq!(survey_grid(1, 800.0, 600.0), (1, 1));
+    }
 
     #[test]
     fn layouts_and_zoom_views() {

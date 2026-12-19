@@ -8,7 +8,7 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.22)
+## What works today (0.23)
 
 ### Library
 
@@ -24,6 +24,7 @@ original entry stays as it was (turn off with **Edit a copy** in the main menu).
   second file (Ctrl+')
 - **Compare:** select two to four photos and press C to see them side by side, zoomed and moved
   together, then **Keep only this** to pick one and reject the rest
+- **Survey:** press N to see up to 24 selected photos whole on one screen, and rate or pick them there
 - A single-photo view with arrow-key browsing, and a details panel (camera, lens, exposure, size)
 - JPEG, PNG, WebP, TIFF, BMP, GIF, **HEIC** (phone photos) and **camera RAW** (CR2, NEF, ARW, DNG,
   RAF and many more). RAW files browse with the camera's own JPEG for speed; editing develops the

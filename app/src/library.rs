@@ -447,6 +447,10 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
         s.actions.push(Action::OpenCompare);
         ui.close();
     }
+    if n > 1 && ui.button(format!("{}  Survey", icons::SQUARES_FOUR)).on_hover_text("See all the selected photos at once, up to 24 (N)").clicked() {
+        s.actions.push(Action::OpenSurvey);
+        ui.close();
+    }
     if n > 1 && ui.button(format!("{}  Stack photos", icons::STACK_SIMPLE)).on_hover_text("Group the selected photos under the first (Ctrl+G)").clicked() {
         s.actions.push(Action::StackSelected);
         ui.close();

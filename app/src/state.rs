@@ -53,6 +53,8 @@ pub enum Action {
     MakeCopy,
     /// Show the selected photos (two to four) side by side.
     OpenCompare,
+    /// Every selected photo whole on one screen.
+    OpenSurvey,
     CloseCompare,
     /// Pick this photo of the compared ones and reject the rest.
     KeepOnly(i64),
@@ -1032,6 +1034,22 @@ impl Studio {
                     self.viewer = None;
                     self.select_only(ids[0]);
                     self.compare = Some(crate::compare::CompareView::new(ids));
+                }
+            }
+            Action::OpenSurvey => {
+                let mut ids: Vec<i64> = self.photos.iter().filter(|p| self.selected.contains(&p.id)).map(|p| p.id).collect();
+                if ids.len() < 2 {
+                    self.say("Select the photos to survey first (Ctrl+A for all shown)");
+                } else {
+                    if ids.len() > crate::compare::SURVEY_MAX {
+                        ids.truncate(crate::compare::SURVEY_MAX);
+                        self.say(format!("A survey shows {} at a time. Showing the first {}", crate::compare::SURVEY_MAX, crate::compare::SURVEY_MAX));
+                    }
+                    self.save_dev(true);
+                    self.dev = None;
+                    self.viewer = None;
+                    self.select_only(ids[0]);
+                    self.compare = Some(crate::compare::CompareView::survey(ids));
                 }
             }
             Action::CloseCompare => {

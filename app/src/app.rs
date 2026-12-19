@@ -140,6 +140,9 @@ impl GlintApp {
             if i.key_pressed(Key::C) && s.dev.is_none() && s.viewer.is_none() && s.compare.is_none() {
                 acts.push(Action::OpenCompare);
             }
+            if i.key_pressed(Key::N) && s.dev.is_none() && s.viewer.is_none() && s.compare.is_none() {
+                acts.push(Action::OpenSurvey);
+            }
             if i.key_pressed(Key::D) && s.dev.is_none() && s.compare.is_none() {
                 if let Some(id) = s.viewer.or(s.active) {
                     acts.push(Action::Develop(id));
