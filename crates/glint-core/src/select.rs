@@ -577,8 +577,9 @@ fn people_share(person: &[f32]) -> f32 {
 
 /// Above this share of the picture, people alone are the subject (portraits, groups).
 const BIG_PEOPLE: f32 = 0.15;
-/// Above this, people count but other things that stand out may be the subject too.
-const SOME_PEOPLE: f32 = 0.02;
+/// Above this, people count but other things that stand out may be the subject too. Below it
+/// the model's "people" are mostly specks and mistakes (a hand on a tablet, a far crowd).
+const SOME_PEOPLE: f32 = 0.03;
 
 #[cfg(test)]
 mod tests {
@@ -628,7 +629,7 @@ mod tests {
     fn people_count_only_when_they_fill_a_real_part_of_the_picture() {
         let mut v = vec![0.0f32; 1000];
         assert!(people_share(&v) < SOME_PEOPLE);
-        v[..10].iter_mut().for_each(|x| *x = 0.9);
+        v[..25].iter_mut().for_each(|x| *x = 0.9);
         assert!(people_share(&v) < SOME_PEOPLE, "a speck is not a person");
         v[..60].iter_mut().for_each(|x| *x = 0.9);
         assert!(people_share(&v) > SOME_PEOPLE && people_share(&v) < BIG_PEOPLE);

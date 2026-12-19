@@ -1,4 +1,15 @@
-# Glint 0.32.0
+# Glint 0.32.1
+
+- **Subject masks with people, retuned** on 45 of your photos that the sky model sees people in.
+  Pictures where people take up under 3% (was 2%) are treated as having no people: below that the
+  model mostly finds specks and mistakes, like a hand on a tablet screen or a far-off crowd, and
+  the general subject finder does better. From 3% up to 15% the mask takes people and whatever
+  else stands out (a dog, a car, a heater held in a hand). Above 15% people alone are the
+  subject, which gave clean outlines for portraits, groups and a classroom. The 15% line stayed
+  where it was: just below it, photos of a pet or an object with a person's arm in the corner
+  were better with both, just above it, people alone were better.
+
+## Glint 0.32.0
 
 - **Subject finds people more exactly.** With the sky model downloaded (it also recognizes
   people), a Subject mask outlines the people in a picture, not nearby buildings or furniture.
