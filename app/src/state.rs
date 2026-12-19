@@ -82,6 +82,16 @@ pub enum Action {
     ChooseProfile,
     /// Download, remove or stop a picture model (index into `ai::ALL`).
     GetModel(usize),
+    /// Download several models one after another.
+    GetModels(Vec<usize>),
+    ScanFaces,
+    CancelFaces,
+    RenamePerson(i64, String),
+    MergePeople(i64, i64),
+    HidePerson(i64, bool),
+    NotThisPerson(i64, i64),
+    AskForgetFaces,
+    ForgetFaces,
     RemoveModel(usize),
     CancelModel,
     /// Look in this folder for new photos from now on (and bring in what is there).
@@ -170,6 +180,14 @@ impl ModelJob {
     }
 }
 
+/// A scan for faces running in the background.
+pub struct FaceJob {
+    rx: Receiver<Result<glint_core::faces::ScanProgress, String>>,
+    pub done: Arc<std::sync::atomic::AtomicUsize>,
+    pub total: Arc<std::sync::atomic::AtomicUsize>,
+    pub cancel: Arc<AtomicBool>,
+}
+
 pub struct ExportJob {
     rx: Receiver<ExportMsg>,
     cancel: Arc<AtomicBool>,
@@ -223,6 +241,17 @@ pub struct Studio {
     pub confirm_remove: Option<Vec<i64>>,
     /// A picture model being downloaded.
     pub model_job: Option<ModelJob>,
+    /// Models still to download after the current one.
+    pub model_queue: Vec<usize>,
+    /// People found by face grouping, and a scan looking for more.
+    pub people: Vec<glint_core::faces::Person>,
+    pub avatars: HashMap<i64, (usize, egui::TextureHandle)>,
+    pub face_job: Option<FaceJob>,
+    pub face_pending: i64,
+    pub show_single_faces: bool,
+    pub show_hidden_faces: bool,
+    pub rename_person: Option<(i64, String)>,
+    pub confirm_forget_faces: bool,
     /// Photos whose file could not be found at the last look.
     pub missing: HashSet<i64>,
     pub(crate) missing_job: Option<Receiver<HashSet<i64>>>,
@@ -296,6 +325,15 @@ impl Studio {
             dialog: None,
             confirm_remove: None,
             model_job: None,
+            model_queue: Vec::new(),
+            people: Vec::new(),
+            avatars: HashMap::new(),
+            face_job: None,
+            face_pending: 0,
+            show_single_faces: false,
+            show_hidden_faces: false,
+            rename_person: None,
+            confirm_forget_faces: false,
             missing: HashSet::new(),
             missing_job: None,
             missing_say: false,
@@ -443,6 +481,16 @@ impl Studio {
         if self.filter.scope == Scope::Missing {
             let gone = &self.missing;
             self.photos.retain(|p| gone.contains(&p.id));
+        }
+        self.people = self.catalog.people();
+        self.face_pending = self.catalog.face_counts().0;
+        let live: HashSet<i64> = self.people.iter().map(|p| p.id).collect();
+        self.avatars.retain(|id, _| live.contains(id));
+        if let Scope::Person(id) = self.filter.scope {
+            if !live.contains(&id) {
+                self.filter.scope = Scope::All;
+                self.photos = self.catalog.query(&self.filter);
+            }
         }
         self.total = self.catalog.count();
         self.folders = self.catalog.folders();
@@ -695,17 +743,58 @@ impl Studio {
         self.say(if found > 1 { format!("Found {} in the new place", plural(found, "photo", "photos")) } else { "Found it. The photo keeps its rating and settings".to_string() });
     }
 
+    /// Takes news from a face scan. Call once per frame.
+    pub fn poll_faces(&mut self) {
+        let Some(job) = &self.face_job else { return };
+        let Ok(r) = job.rx.try_recv() else { return };
+        self.face_job = None;
+        match r {
+            Ok(p) => {
+                let n = self.catalog.people().iter().filter(|p| !p.hidden && p.photos > 1).count();
+                self.say(if p.total == 0 { "No new photos to look at".to_string() } else { format!("Looked at {} and found {}. {} to look through", plural(p.done, "photo", "photos"), plural(p.faces, "face", "faces"), plural(n, "group", "groups")) });
+            }
+            Err(e) => self.say(format!("Could not look for faces: {e}")),
+        }
+        self.refresh();
+    }
+
+    /// The small picture of a person's face, made into a texture the first time it is needed.
+    pub fn avatar(&mut self, ctx: &egui::Context, id: i64) -> Option<egui::TextureHandle> {
+        let p = self.people.iter().find(|p| p.id == id)?;
+        if let Some((n, t)) = self.avatars.get(&id) {
+            if *n == p.avatar.len() {
+                return Some(t.clone());
+            }
+        }
+        let img = image::load_from_memory(&p.avatar).ok()?.to_rgba8();
+        let tex = ctx.load_texture(format!("face-{id}"), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR);
+        self.avatars.insert(id, (p.avatar.len(), tex.clone()));
+        Some(tex)
+    }
+
     /// Takes news from a model download. Call once per frame.
     pub fn poll_models(&mut self) {
         let Some(job) = &self.model_job else { return };
         let Ok(r) = job.rx.try_recv() else { return };
-        let name = glint_core::ai::ALL.get(job.index).map(|m| m.label.to_lowercase()).unwrap_or_default();
+        let (index, name) = (job.index, glint_core::ai::ALL.get(job.index).map(|m| m.label.to_lowercase()).unwrap_or_default());
         self.model_job = None;
+        let next = if r.is_ok() && !self.model_queue.is_empty() { Some(self.model_queue.remove(0)) } else { None };
+        if r.is_err() {
+            self.model_queue.clear();
+        }
         match r {
             Ok(()) => {
-                self.say(format!("The {name} is ready. Masks that look for it use it now"));
-                if let Some(d) = self.dev.as_mut() {
-                    d.redraw();
+                if let Some(n) = next {
+                    self.actions.push(Action::GetModel(n));
+                } else if glint_core::ai::ALL.get(index).is_some_and(|m| m.id.starts_with("face")) {
+                    if glint_core::faces::ready() {
+                        self.say("Face grouping is ready. Press Look for faces in the sidebar");
+                    }
+                } else {
+                    self.say(format!("The {name} is ready. Masks that look for it use it now"));
+                    if let Some(d) = self.dev.as_mut() {
+                        d.redraw();
+                    }
                 }
             }
             Err(e) => self.say(format!("Could not get the {name}: {e}")),
@@ -1225,6 +1314,78 @@ impl Studio {
                         d.redraw();
                     }
                 }
+            }
+            Action::GetModels(list) => {
+                let mut todo: Vec<usize> = list.into_iter().filter(|i| glint_core::ai::ALL.get(*i).is_some_and(|m| !glint_core::ai::installed(m))).collect();
+                if todo.is_empty() {
+                    self.say("Already installed");
+                } else {
+                    let first = todo.remove(0);
+                    self.model_queue = todo;
+                    self.actions.push(Action::GetModel(first));
+                }
+            }
+            Action::ScanFaces => {
+                if self.face_job.is_some() {
+                    self.say("Already looking for faces");
+                } else if !glint_core::faces::ready() {
+                    self.say("The face models are not downloaded yet");
+                } else {
+                    let (tx, rx) = mpsc::channel();
+                    let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                    let total = Arc::new(std::sync::atomic::AtomicUsize::new(self.face_pending.max(1) as usize));
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let (d2, t2, c2, ctx2, file) = (done.clone(), total.clone(), cancel.clone(), ctx.clone(), self.paths.catalog_file());
+                    std::thread::spawn(move || {
+                        let r = glint_core::faces::scan(&file, &c2, |p| {
+                            d2.store(p.done, Ordering::Relaxed);
+                            t2.store(p.total.max(1), Ordering::Relaxed);
+                            ctx2.request_repaint();
+                        });
+                        let _ = tx.send(r);
+                        ctx2.request_repaint();
+                    });
+                    self.face_job = Some(FaceJob { rx, done, total, cancel });
+                }
+            }
+            Action::CancelFaces => {
+                if let Some(j) = &self.face_job {
+                    j.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            Action::RenamePerson(id, name) => {
+                self.catalog.rename_person(id, &name);
+                self.refresh();
+            }
+            Action::MergePeople(from, into) => {
+                self.catalog.merge_people(from, into);
+                if self.filter.scope == Scope::Person(from) {
+                    self.filter.scope = Scope::Person(into);
+                }
+                self.say("Joined the two groups");
+                self.refresh();
+            }
+            Action::HidePerson(id, hidden) => {
+                self.catalog.hide_person(id, hidden);
+                if hidden && self.filter.scope == Scope::Person(id) {
+                    self.filter.scope = Scope::All;
+                }
+                self.say(if hidden { "Hidden. Show hidden groups from the People heading to bring it back" } else { "Shown again" });
+                self.refresh();
+            }
+            Action::NotThisPerson(photo, person) => {
+                self.catalog.not_this_person(photo, person);
+                self.refresh();
+            }
+            Action::AskForgetFaces => self.confirm_forget_faces = true,
+            Action::ForgetFaces => {
+                self.confirm_forget_faces = false;
+                self.catalog.forget_faces();
+                if matches!(self.filter.scope, Scope::Person(_)) {
+                    self.filter.scope = Scope::All;
+                }
+                self.say("Forgot all faces and names. Look for faces again to start over");
+                self.refresh();
             }
             Action::CancelModel => {
                 if let Some(j) = &self.model_job {

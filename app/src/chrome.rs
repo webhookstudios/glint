@@ -208,6 +208,21 @@ pub fn show_dialogs(ctx: &egui::Context, s: &mut Studio) {
             });
         });
     }
+    if s.confirm_forget_faces {
+        egui::Window::new("Forget all faces?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).default_width(380.0).frame(frame()).show(ctx, |ui| {
+            ui.label("Forget every face Glint found, and every name you gave?");
+            ui.label(RichText::new("Your photos are not touched. You can look for faces again, but you will need to name people again.").small().color(p.muted));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if kit::suggested_button(ui, "Forget").clicked() {
+                    s.actions.push(Action::ForgetFaces);
+                }
+                if ui.button("Cancel").clicked() {
+                    s.confirm_forget_faces = false;
+                }
+            });
+        });
+    }
     let has_copies = s.confirm_remove.as_ref().is_some_and(|ids| ids.iter().any(|i| s.catalog.copies_of(*i) > 0));
     if let Some(ids) = &s.confirm_remove {
         let n = ids.len();

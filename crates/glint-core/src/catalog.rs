@@ -59,6 +59,8 @@ pub enum Scope {
     Folder(String),
     Album(i64),
     Year(i64),
+    /// Photos with this person (a group from face grouping) in them.
+    Person(i64),
     /// Photos whose file cannot be found. The app knows which; the catalog returns everything.
     Missing,
 }
@@ -134,7 +136,9 @@ pub struct Catalog {
 
 const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,(SELECT json FROM edits WHERE photo_id=photos.id),copy_of,stack";
 
-fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
+pub(crate) const PHOTO_COLS: &str = COLS;
+
+pub(crate) fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
     let lat: Option<f64> = r.get(17)?;
     let lon: Option<f64> = r.get(18)?;
     Ok(Photo {
@@ -212,6 +216,16 @@ impl Catalog {
                id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
                name TEXT NOT NULL, json TEXT NOT NULL, created INTEGER NOT NULL DEFAULT 0);
              CREATE INDEX IF NOT EXISTS snapshots_photo ON snapshots(photo_id);
+             CREATE TABLE IF NOT EXISTS people(
+               id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS faces(
+               id INTEGER PRIMARY KEY, photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+               x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL, score REAL NOT NULL DEFAULT 0,
+               emb BLOB NOT NULL, crop BLOB NOT NULL,
+               person_id INTEGER REFERENCES people(id) ON DELETE SET NULL, manual INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
+             CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);
+             CREATE TABLE IF NOT EXISTS face_scans(photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE);
              CREATE TABLE IF NOT EXISTS albums(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
              CREATE TABLE IF NOT EXISTS album_photos(
                album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
@@ -346,6 +360,10 @@ impl Catalog {
         st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default()
     }
 
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.db
+    }
+
     pub fn count(&self) -> i64 {
         self.db.query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0)).unwrap_or(0)
     }
@@ -363,6 +381,11 @@ impl Catalog {
             Scope::Album(a) => {
                 wh.push("id IN (SELECT photo_id FROM album_photos WHERE album_id=?)".into());
                 args.push((*a).into());
+            }
+            Scope::Person(p) => {
+                wh.push("(id IN (SELECT photo_id FROM faces WHERE person_id=?) OR copy_of IN (SELECT photo_id FROM faces WHERE person_id=?))".into());
+                args.push((*p).into());
+                args.push((*p).into());
             }
             Scope::Year(y) => {
                 wh.push("taken>0 AND CAST(strftime('%Y',taken,'unixepoch') AS INTEGER)=?".into());

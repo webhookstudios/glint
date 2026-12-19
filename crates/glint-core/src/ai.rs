@@ -51,7 +51,31 @@ pub const SCENE: Model = Model {
     side: 384,
 };
 
-pub const ALL: [&Model; 2] = [&SUBJECT, &SCENE];
+/// Finds faces and their eyes, nose and mouth corners (YuNet, MIT license).
+pub const FACE_FIND: Model = Model {
+    id: "face-find",
+    label: "Face finder",
+    file: "face_detection_yunet_2023mar.onnx",
+    url: "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+    sha256: "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    size: 232_589,
+    license: "MIT",
+    side: 640,
+};
+
+/// Turns a face into 128 numbers that are close for the same person (SFace, Apache-2.0).
+pub const FACE_MATCH: Model = Model {
+    id: "face-match",
+    label: "Face matcher",
+    file: "face_recognition_sface_2021dec.onnx",
+    url: "https://huggingface.co/opencv/face_recognition_sface/resolve/main/face_recognition_sface_2021dec.onnx",
+    sha256: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+    size: 38_696_353,
+    license: "Apache-2.0",
+    side: 112,
+};
+
+pub const ALL: [&Model; 4] = [&SUBJECT, &SCENE, &FACE_FIND, &FACE_MATCH];
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -149,11 +173,11 @@ pub fn remove(m: &Model) {
 
 // ---- running a model -----------------------------------------------------------------------------
 
-type Runner = Arc<TypedRunnableModel>;
+pub(crate) type Runner = Arc<TypedRunnableModel>;
 
 static RUNNERS: Mutex<Vec<(&'static str, Runner)>> = Mutex::new(Vec::new());
 
-fn load(m: &Model, side: usize) -> Option<Runner> {
+pub(crate) fn load(m: &Model, side: usize) -> Option<Runner> {
     if let Some((_, r)) = RUNNERS.lock().ok()?.iter().find(|(id, _)| *id == m.id) {
         return Some(r.clone());
     }

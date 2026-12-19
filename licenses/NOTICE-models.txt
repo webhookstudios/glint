@@ -14,3 +14,11 @@ commercially. Downloaded only when the user asks, checked against a fixed SHA-25
 Map outlines: Natural Earth (public domain), 110m admin-0 countries,
 https://www.naturalearthdata.com . Stored in compact form in crates/glint-core/data/world.bin and
 drawn offline by the Map view.
+
+Face grouping (optional downloads, run on this computer):
+- Face finder: YuNet (face_detection_yunet_2023mar.onnx), MIT license, from the OpenCV model
+  collection, https://huggingface.co/opencv/face_detection_yunet
+- Face matcher: SFace (face_recognition_sface_2021dec.onnx), Apache License 2.0, from the OpenCV
+  model collection, https://huggingface.co/opencv/face_recognition_sface
+Each file is checked against a fixed SHA-256 fingerprint before it is kept. Faces and names stay in
+your Glint catalog on this computer.

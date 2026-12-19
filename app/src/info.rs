@@ -64,6 +64,7 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         controls(ui, s, &photo);
         ui.add_space(8.0);
         kit::section_card(ui, "Details", |ui| details(ui, &photo));
+        people(ui, s, &photo);
         ui.add_space(6.0);
         if ui.button(format!("{}  Make virtual copy", icons::COPY_SIMPLE)).on_hover_text("Another version of the same file with its own settings (Ctrl+')").clicked() {
             s.actions.push(Action::MakeCopy);
@@ -92,6 +93,28 @@ fn controls(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
         s.actions.push(Action::Label(l));
     }
     let _ = (GOLD, Color32::WHITE);
+}
+
+/// Who is in the photo, when faces have been grouped.
+fn people(ui: &mut Ui, s: &mut Studio, p: &Photo) {
+    let pal = kit::palette(ui.ctx());
+    let orig = p.copy_of.unwrap_or(p.id);
+    let here = if s.people.is_empty() { Vec::new() } else { s.catalog.people_in(orig) };
+    if here.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("People").small().color(pal.muted));
+        for (pid, name) in here {
+            let label = if name.is_empty() { "Unnamed".to_string() } else { name };
+            if ui.small_button(&label).on_hover_text("Show their photos").clicked() {
+                s.actions.push(Action::SetScope(glint_core::Scope::Person(pid)));
+            }
+            if ui.small_button(icons::X).on_hover_text(format!("Not {label} (takes this photo out of their group)")).clicked() {
+                s.actions.push(Action::NotThisPerson(orig, pid));
+            }
+        }
+    });
 }
 
 fn details(ui: &mut Ui, p: &Photo) {

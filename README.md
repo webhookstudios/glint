@@ -8,7 +8,7 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.34)
+## What works today (0.35)
 
 ### Library
 
@@ -26,6 +26,7 @@ original entry stays as it was (turn off with **Edit a copy** in the main menu).
   second file (Ctrl+')
 - **Compare:** select two to four photos and press C to see them side by side, zoomed and moved
   together, then **Keep only this** to pick one and reject the rest
+- **People:** group photos by who is in them. Download the two small face models once (39 MB, they run on your computer), press Look for faces in the sidebar, then name the groups. Click a person to see their photos, right-click to join two groups or hide one. Faces and names stay in your catalog
 - **Map:** press M (or the pin button above the grid) to see the shown photos that carry a place as pins on a built-in world map. It works offline: nothing is loaded from the internet. Click a pin for its photos, double-click one to open it
 - **Survey:** press N to see up to 24 selected photos whole on one screen, and rate or pick them there
 - A single-photo view with arrow-key browsing, and a details panel (camera, lens, exposure, size)

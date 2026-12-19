@@ -124,7 +124,7 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         if !view.fitted {
             view.fit(&pts, area);
         }
-        let resp = ui.interact(area, ui.id().with("map-canvas"), Sense::click_and_drag());
+        let resp = ui.interact(area, ui.scope_id().with("map-canvas"), Sense::click_and_drag());
 
         // Moving and zooming.
         if resp.dragged() {

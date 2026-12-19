@@ -216,7 +216,9 @@ impl GlintApp {
             }
         });
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !typing {
-            if s.confirm_remove.is_some() {
+            if s.confirm_forget_faces {
+                s.confirm_forget_faces = false;
+            } else if s.confirm_remove.is_some() {
                 s.confirm_remove = None;
             } else if s.dialog.is_some() {
                 s.dialog = None;
@@ -263,6 +265,7 @@ impl eframe::App for GlintApp {
         self.studio.poll_import();
         self.studio.poll_watch(&ctx);
         self.studio.poll_models();
+        self.studio.poll_faces();
         self.studio.poll_missing(&ctx);
         self.studio.poll_picker(&ctx);
         self.studio.poll_export();

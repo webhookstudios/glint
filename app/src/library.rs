@@ -134,6 +134,8 @@ pub fn show_sidebar(ui: &mut Ui, s: &mut Studio) {
             s.new_album = Some(String::new());
         }
 
+        people_section(ui, s);
+
         if !s.folders.is_empty() {
             heading(ui, "Folders");
             for (dir, n) in s.folders.clone() {
@@ -159,6 +161,129 @@ pub fn show_sidebar(ui: &mut Ui, s: &mut Studio) {
             }
         }
     });
+}
+
+/// The People part of the sidebar: set up, scan, and the groups found.
+fn people_section(ui: &mut Ui, s: &mut Studio) {
+    let p = kit::palette(ui.ctx());
+    let ready = glint_core::faces::ready();
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("PEOPLE").size(11.0).strong().color(p.muted));
+        if ready || !s.people.is_empty() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.menu_button(RichText::new(icons::DOTS_THREE).size(16.0).color(p.muted), |ui| {
+                    ui.checkbox(&mut s.show_single_faces, "Show faces seen in one photo");
+                    ui.checkbox(&mut s.show_hidden_faces, "Show hidden groups");
+                    ui.separator();
+                    if ui.button("Forget all faces and names…").clicked() {
+                        s.actions.push(Action::AskForgetFaces);
+                        ui.close();
+                    }
+                });
+            });
+        }
+    });
+    ui.add_space(2.0);
+    if let Some(j) = &s.face_job {
+        let (d, t) = (j.done.load(std::sync::atomic::Ordering::Relaxed), j.total.load(std::sync::atomic::Ordering::Relaxed));
+        ui.add(egui::ProgressBar::new((d as f32 / t.max(1) as f32).clamp(0.0, 1.0)).text(format!("{d} of {t} photos")));
+        if ui.small_button("Stop").clicked() {
+            s.actions.push(Action::CancelFaces);
+        }
+    } else if !ready {
+        if let Some(j) = &s.model_job {
+            ui.add(egui::ProgressBar::new(j.fraction()).text("Downloading"));
+        } else {
+            ui.label(RichText::new("Group your photos by who is in them. Two small models (39 MB) run on this computer; nothing is sent anywhere.").small().color(p.muted));
+            if ui.button(format!("{}  Download the face models", icons::DOWNLOAD_SIMPLE)).clicked() {
+                s.actions.push(Action::GetModels(vec![2, 3]));
+            }
+        }
+    } else if s.face_pending > 0 {
+        if ui.button(format!("{}  Look for faces ({} new)", icons::SMILEY, s.face_pending)).on_hover_text("Finds faces in photos not looked at yet and groups them by person. Runs in the background.").clicked() {
+            s.actions.push(Action::ScanFaces);
+        }
+    } else if s.people.is_empty() {
+        ui.label(RichText::new("No faces found yet.").small().color(p.muted));
+    }
+
+    let scope = s.filter.scope.clone();
+    let shown: Vec<glint_core::faces::Person> = s
+        .people
+        .iter()
+        .filter(|x| (!x.hidden || s.show_hidden_faces) && (!x.name.is_empty() || x.photos > 1 || s.show_single_faces || x.hidden))
+        .cloned()
+        .collect();
+    let names: Vec<(i64, String)> = shown.iter().filter(|x| !x.name.is_empty()).map(|x| (x.id, x.name.clone())).collect();
+    for person in shown {
+        if s.rename_person.as_ref().is_some_and(|r| r.0 == person.id) {
+            let mut done = None;
+            if let Some((_, text)) = &mut s.rename_person {
+                let r = ui.add(egui::TextEdit::singleline(text).hint_text("Name").desired_width(ui.available_width() - 4.0));
+                r.request_focus();
+                if r.lost_focus() {
+                    done = Some(ui.input(|i| i.key_pressed(egui::Key::Enter)).then(|| text.clone()));
+                }
+            }
+            if let Some(d) = done {
+                s.rename_person = None;
+                if let Some(t) = d {
+                    s.actions.push(Action::RenamePerson(person.id, t));
+                }
+            }
+            continue;
+        }
+        let tex = s.avatar(ui.ctx(), person.id);
+        let label = if person.name.is_empty() { "Unnamed".to_string() } else { person.name.clone() };
+        let resp = person_row(ui, scope == Scope::Person(person.id), tex.as_ref(), &label, person.photos, person.hidden);
+        if resp.clicked() {
+            s.actions.push(Action::SetScope(Scope::Person(person.id)));
+        }
+        resp.context_menu(|ui| {
+            if ui.button(format!("{}  Name this person", icons::PENCIL_SIMPLE)).clicked() {
+                s.rename_person = Some((person.id, person.name.clone()));
+                ui.close();
+            }
+            let others: Vec<&(i64, String)> = names.iter().filter(|(id, _)| *id != person.id).collect();
+            if !others.is_empty() {
+                ui.menu_button(format!("{}  Same person as…", icons::ARROWS_MERGE), |ui| {
+                    for (id, name) in others {
+                        if ui.button(name).clicked() {
+                            s.actions.push(Action::MergePeople(person.id, *id));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            if ui.button(format!("{}  {}", if person.hidden { icons::EYE } else { icons::EYE_SLASH }, if person.hidden { "Show again" } else { "Not a person, or hide" })).clicked() {
+                s.actions.push(Action::HidePerson(person.id, !person.hidden));
+                ui.close();
+            }
+        });
+    }
+}
+
+fn person_row(ui: &mut Ui, selected: bool, tex: Option<&egui::TextureHandle>, label: &str, count: i64, dim: bool) -> egui::Response {
+    let p = kit::palette(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), p.accent_bg);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover);
+    }
+    let fg = if selected { p.accent_fg } else if dim { p.muted } else { p.fg };
+    let face = Rect::from_center_size(rect.left_center() + Vec2::new(20.0, 0.0), Vec2::splat(26.0));
+    match tex {
+        Some(t) => egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), face.size())).corner_radius(13).paint_at(ui, face),
+        None => {
+            ui.painter().circle_filled(face.center(), 13.0, p.card_bg);
+        }
+    }
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), fg);
+    let clip = Rect::from_min_max(rect.min, Pos2::new(rect.right() - 44.0, rect.max.y));
+    ui.painter().with_clip_rect(clip).galley(Pos2::new(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, count.to_string(), FontId::proportional(12.0), if selected { p.accent_fg } else { p.muted });
+    resp
 }
 
 // ---- filter bar --------------------------------------------------------------------------------
@@ -593,4 +718,79 @@ fn empty(ui: &mut Ui, s: &mut Studio) {
             ui.label(RichText::new("No photos match. Try clearing the filters or the search.").color(p.muted));
         }
     });
+}
+
+#[cfg(test)]
+mod people_tests {
+    use super::*;
+    use glint_core::settings::Paths;
+    use std::sync::atomic::AtomicBool;
+
+    /// Needs GLINT_FACE_DIR (the two face models) and GLINT_FACE_PHOTOS (a folder of photos with
+    /// people in them); otherwise it does nothing.
+    #[test]
+    fn faces_are_found_grouped_named_and_shown_in_the_sidebar() {
+        let (Some(models), Some(photos)) = (std::env::var_os("GLINT_FACE_DIR"), std::env::var_os("GLINT_FACE_PHOTOS")) else { return };
+        let root = std::env::temp_dir().join(format!("glint-test-{}-people", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        let mut n = 0;
+        for e in std::fs::read_dir(&photos).unwrap().flatten().take(60) {
+            if e.path().extension().is_some_and(|x| x == "jpg") {
+                std::fs::copy(e.path(), root.join("photos").join(e.file_name())).unwrap();
+                n += 1;
+            }
+        }
+        assert!(n > 10);
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        std::fs::create_dir_all(paths.data.join("models")).unwrap();
+        for f in ["face_detection_yunet_2023mar.onnx", "face_recognition_sface_2021dec.onnx"] {
+            std::fs::copy(std::path::Path::new(&models).join(f), paths.data.join("models").join(f)).unwrap();
+        }
+        let ctx = egui::Context::default();
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let mut s = Studio::with_paths(&ctx, paths);
+        assert!(glint_core::faces::ready() && s.face_pending as usize == s.photos.len());
+        s.apply_action(&ctx, Action::ScanFaces);
+        for _ in 0..600 {
+            s.poll_faces();
+            if s.face_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(s.face_job.is_none(), "the scan finished");
+        assert_eq!(s.face_pending, 0);
+        let shown: Vec<_> = s.people.iter().filter(|p| p.photos > 1).collect();
+        assert!(!s.people.is_empty() && !shown.is_empty(), "people found: {}", s.people.len());
+        let biggest = shown.iter().max_by_key(|p| p.photos).map(|p| p.id).unwrap();
+
+        // Name them, look at their photos, take one photo out, hide, merge.
+        s.apply_action(&ctx, Action::RenamePerson(biggest, "Alex".into()));
+        s.apply_action(&ctx, Action::SetScope(Scope::Person(biggest)));
+        let count = s.photos.len();
+        assert!(count > 1);
+        let out = s.photos[0].id;
+        s.apply_action(&ctx, Action::NotThisPerson(out, biggest));
+        assert_eq!(s.photos.len(), count - 1);
+        s.apply_action(&ctx, Action::SetScope(Scope::All));
+
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 800.0))), ..Default::default() };
+        let mut r = crate::snapshot::Raster::default();
+        let mut last = None;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(raw.clone(), |ui| show_sidebar(ui, &mut s));
+            r.take_textures(&mut out.textures_delta);
+            last = Some(out);
+        }
+        if let Some(dir) = std::env::var_os("GLINT_SNAPSHOT_DIR") {
+            r.draw(&ctx, last.as_ref().unwrap(), (300, 800)).save(std::path::Path::new(&dir).join("people.png")).unwrap();
+        }
+        assert!(s.avatars.contains_key(&biggest), "the face picture was made into a texture");
+        s.apply_action(&ctx, Action::ForgetFaces);
+        assert!(s.people.is_empty() && s.face_pending > 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

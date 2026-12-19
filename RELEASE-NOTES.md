@@ -1,4 +1,24 @@
-# Glint 0.34.0
+# Glint 0.35.0
+
+- **People.** Glint can now group your photos by who is in them. In the sidebar, under People,
+  press **Download the face models** (two small files, 39 MB together, from a public model
+  collection), then **Look for faces**. It works through your library in the background and
+  shows a group for each person it recognizes, with a small face picture and the number of photos.
+- **Name them.** Right-click a group and choose Name this person. Click a person to see all their
+  photos, with the usual filters, ratings and exports. Their name also shows in the photo's
+  details, where the x takes that photo out of their group if Glint got it wrong.
+- **Tidy up.** Right-click to join two groups that are the same person ("Same person as…"), or
+  hide a group that is not a person. The ⋯ menu shows groups seen in only one photo, shows hidden
+  groups, and can forget every face and name.
+- **It stays on your computer.** The models run locally. Faces, names and the numbers used to match
+  them are stored in your catalog and are never sent anywhere. Your photos are not changed.
+- Glint leans toward keeping people apart rather than joining the wrong ones, so one person can
+  appear as two or three groups (different glasses, lighting or age): join them with Same person as.
+  On a test of 150 of your photos, 230 faces were found and the biggest group was one person.
+- Small, blurry or turned-away faces are skipped, and some may still be grouped wrongly.
+- New photos are looked at only when you press Look for faces again; it shows how many are new.
+
+## Glint 0.34.0
 
 - **Map view.** Press **M**, or the pin button at the right of the bar above the grid, to see the
   photos you are looking at on a world map. Photos that have a place (most phone photos) show as

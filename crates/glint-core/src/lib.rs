@@ -7,6 +7,7 @@ pub mod assistant;
 pub mod camera;
 pub mod catalog;
 pub mod exifout;
+pub mod faces;
 pub mod geo;
 pub mod lens;
 pub mod persp;
