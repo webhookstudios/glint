@@ -1,4 +1,14 @@
-# Glint 0.35.0
+# Glint 0.35.1
+
+- **Joining people is easier.** If Glint keeps the older and younger look of someone (or glasses
+  and no glasses) as separate groups, you can now join them two ways. Right-click a group and
+  choose **Same person as…**: the list shows every group with its face picture, named or not, so
+  you can pick the right one. Or **Ctrl+click** (or Shift+click) several groups to tick them,
+  then right-click one and choose **Join the ticked groups**.
+- The joined group keeps a name if any of the groups had one (the biggest named one), and the
+  photos of all of them are together.
+
+## Glint 0.35.0
 
 - **People.** Glint can now group your photos by who is in them. In the sidebar, under People,
   press **Download the face models** (two small files, 39 MB together, from a public model

@@ -214,7 +214,7 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
         .filter(|x| (!x.hidden || s.show_hidden_faces) && (!x.name.is_empty() || x.photos > 1 || s.show_single_faces || x.hidden))
         .cloned()
         .collect();
-    let names: Vec<(i64, String)> = shown.iter().filter(|x| !x.name.is_empty()).map(|x| (x.id, x.name.clone())).collect();
+    let others_all: Vec<(i64, String, Option<egui::TextureHandle>)> = shown.iter().take(60).map(|x| (x.id, x.name.clone(), s.avatar(ui.ctx(), x.id))).collect();
     for person in shown {
         if s.rename_person.as_ref().is_some_and(|r| r.0 == person.id) {
             let mut done = None;
@@ -235,26 +235,55 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
         }
         let tex = s.avatar(ui.ctx(), person.id);
         let label = if person.name.is_empty() { "Unnamed".to_string() } else { person.name.clone() };
-        let resp = person_row(ui, scope == Scope::Person(person.id), tex.as_ref(), &label, person.photos, person.hidden);
+        let picked = s.people_pick.contains(&person.id);
+        let resp = person_row(ui, scope == Scope::Person(person.id), picked, tex.as_ref(), &label, person.photos, person.hidden);
         if resp.clicked() {
-            s.actions.push(Action::SetScope(Scope::Person(person.id)));
+            if ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+                // Ctrl or Shift+click ticks groups to join. The group already open counts too.
+                if s.people_pick.is_empty() {
+                    if let Scope::Person(open) = scope {
+                        s.people_pick.insert(open);
+                    }
+                }
+                if !s.people_pick.remove(&person.id) {
+                    s.people_pick.insert(person.id);
+                }
+            } else {
+                s.people_pick.clear();
+                s.actions.push(Action::SetScope(Scope::Person(person.id)));
+            }
         }
         resp.context_menu(|ui| {
             if ui.button(format!("{}  Name this person", icons::PENCIL_SIMPLE)).clicked() {
                 s.rename_person = Some((person.id, person.name.clone()));
                 ui.close();
             }
-            let others: Vec<&(i64, String)> = names.iter().filter(|(id, _)| *id != person.id).collect();
-            if !others.is_empty() {
+            if s.people_pick.len() > 1 && s.people_pick.contains(&person.id) && ui.button(format!("{}  Join the {} ticked groups", icons::ARROWS_MERGE, s.people_pick.len())).clicked() {
+                s.actions.push(Action::JoinPeople(s.people_pick.iter().copied().collect()));
+                ui.close();
+            }
+            if others_all.len() > 0 {
                 ui.menu_button(format!("{}  Same person as…", icons::ARROWS_MERGE), |ui| {
-                    for (id, name) in others {
-                        if ui.button(name).clicked() {
-                            s.actions.push(Action::MergePeople(person.id, *id));
-                            ui.close();
+                    ui.label(RichText::new("Join this group with another").small().color(p.muted));
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for (id, name, tex) in &others_all {
+                            if *id == person.id {
+                                continue;
+                            }
+                            let text = if name.is_empty() { "Unnamed".to_string() } else { name.clone() };
+                            let btn = match tex {
+                                Some(t) => egui::Button::image_and_text(egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), Vec2::splat(28.0))).corner_radius(14), text),
+                                None => egui::Button::new(text),
+                            };
+                            if ui.add(btn).clicked() {
+                                s.actions.push(Action::MergePeople(person.id, *id));
+                                ui.close();
+                            }
                         }
-                    }
+                    });
                 });
             }
+            ui.label(RichText::new("Tip: Ctrl+click several groups, then right-click to join them").small().color(p.muted));
             if ui.button(format!("{}  {}", if person.hidden { icons::EYE } else { icons::EYE_SLASH }, if person.hidden { "Show again" } else { "Not a person, or hide" })).clicked() {
                 s.actions.push(Action::HidePerson(person.id, !person.hidden));
                 ui.close();
@@ -263,13 +292,16 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
     }
 }
 
-fn person_row(ui: &mut Ui, selected: bool, tex: Option<&egui::TextureHandle>, label: &str, count: i64, dim: bool) -> egui::Response {
+fn person_row(ui: &mut Ui, selected: bool, picked: bool, tex: Option<&egui::TextureHandle>, label: &str, count: i64, dim: bool) -> egui::Response {
     let p = kit::palette(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
     if selected {
         ui.painter().rect_filled(rect, CornerRadius::same(8), p.accent_bg);
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(8), p.hover);
+    }
+    if picked {
+        ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
     }
     let fg = if selected { p.accent_fg } else if dim { p.muted } else { p.fg };
     let face = Rect::from_center_size(rect.left_center() + Vec2::new(20.0, 0.0), Vec2::splat(26.0));
@@ -776,6 +808,14 @@ mod people_tests {
         s.apply_action(&ctx, Action::NotThisPerson(out, biggest));
         assert_eq!(s.photos.len(), count - 1);
         s.apply_action(&ctx, Action::SetScope(Scope::All));
+
+        // Join the named group with two unnamed ones (an older and a younger look, say): one group
+        // is left, keeping the name.
+        let extra: Vec<i64> = s.people.iter().filter(|p| p.id != biggest).take(2).map(|p| p.id).collect();
+        let before = s.people.len();
+        s.apply_action(&ctx, Action::JoinPeople([vec![biggest], extra].concat()));
+        assert_eq!(s.people.len(), before - 2);
+        assert!(s.people.iter().any(|p| p.id == biggest && p.name == "Alex"), "the named group is the one kept");
 
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 800.0))), ..Default::default() };
         let mut r = crate::snapshot::Raster::default();

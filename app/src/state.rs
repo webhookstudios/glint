@@ -88,6 +88,8 @@ pub enum Action {
     CancelFaces,
     RenamePerson(i64, String),
     MergePeople(i64, i64),
+    /// Join all of these groups into one (the best-known one is kept).
+    JoinPeople(Vec<i64>),
     HidePerson(i64, bool),
     NotThisPerson(i64, i64),
     AskForgetFaces,
@@ -250,6 +252,8 @@ pub struct Studio {
     pub face_pending: i64,
     pub show_single_faces: bool,
     pub show_hidden_faces: bool,
+    /// Groups ticked with Ctrl+click, to join.
+    pub people_pick: HashSet<i64>,
     pub rename_person: Option<(i64, String)>,
     pub confirm_forget_faces: bool,
     /// Photos whose file could not be found at the last look.
@@ -332,6 +336,7 @@ impl Studio {
             face_pending: 0,
             show_single_faces: false,
             show_hidden_faces: false,
+            people_pick: HashSet::new(),
             rename_person: None,
             confirm_forget_faces: false,
             missing: HashSet::new(),
@@ -486,6 +491,7 @@ impl Studio {
         self.face_pending = self.catalog.face_counts().0;
         let live: HashSet<i64> = self.people.iter().map(|p| p.id).collect();
         self.avatars.retain(|id, _| live.contains(id));
+        self.people_pick.retain(|id| live.contains(id));
         if let Scope::Person(id) = self.filter.scope {
             if !live.contains(&id) {
                 self.filter.scope = Scope::All;
@@ -1363,6 +1369,23 @@ impl Studio {
                     self.filter.scope = Scope::Person(into);
                 }
                 self.say("Joined the two groups");
+                self.refresh();
+            }
+            Action::JoinPeople(ids) => {
+                let mut all: Vec<&glint_core::faces::Person> = self.people.iter().filter(|p| ids.contains(&p.id)).collect();
+                // Keep the group that already has a name (the biggest of those), else the biggest.
+                all.sort_by_key(|p| (p.name.is_empty(), std::cmp::Reverse(p.photos)));
+                if let Some(target) = all.first().map(|p| p.id) {
+                    let others: Vec<i64> = all.iter().skip(1).map(|p| p.id).collect();
+                    for o in &others {
+                        self.catalog.merge_people(*o, target);
+                    }
+                    if matches!(self.filter.scope, Scope::Person(p) if others.contains(&p)) {
+                        self.filter.scope = Scope::Person(target);
+                    }
+                    self.say(format!("Joined {} into one", plural(others.len() + 1, "group", "groups")));
+                }
+                self.people_pick.clear();
                 self.refresh();
             }
             Action::HidePerson(id, hidden) => {
