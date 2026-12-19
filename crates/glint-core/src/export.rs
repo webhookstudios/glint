@@ -116,12 +116,15 @@ pub struct ExportSettings {
     pub keep_details: bool,
     /// Also copy where the picture was taken (off unless asked for).
     pub keep_location: bool,
+    /// The color space pictures are saved in: a `proof::Target` id. JPEG and PNG carry the
+    /// profile with them; other formats are always sRGB.
+    pub space: String,
 }
 
 impl Default for ExportSettings {
     fn default() -> Self {
         let dir = dirs::picture_dir().unwrap_or_else(|| PathBuf::from(".")).join("Glint Exports");
-        Self { dir: dir.to_string_lossy().into(), format: Format::Jpeg, quality: 92, resize: Resize::Original, enlarge: false, sharpen: Sharpen::None, watermark: None, suffix: String::new(), keep_details: true, keep_location: false }
+        Self { dir: dir.to_string_lossy().into(), format: Format::Jpeg, quality: 92, resize: Resize::Original, enlarge: false, sharpen: Sharpen::None, watermark: None, suffix: String::new(), keep_details: true, keep_location: false, space: "srgb".into() }
     }
 }
 
@@ -255,6 +258,12 @@ pub fn claim_path(dir: &Path, stem: &str, ext: &str) -> std::io::Result<PathBuf>
 }
 
 pub fn encode(img: &RgbaImage, format: Format, quality: u8, path: &Path) -> Result<(), String> {
+    encode_with_profile(img, format, quality, path, None)
+}
+
+/// `encode`, putting a color profile (ICC bytes) in the file when the format can carry one.
+pub fn encode_with_profile(img: &RgbaImage, format: Format, quality: u8, path: &Path, icc: Option<&[u8]>) -> Result<(), String> {
+    use image::ImageEncoder;
     let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
     let w = std::io::BufWriter::new(file);
     let res = match format {
@@ -267,10 +276,19 @@ pub fn encode(img: &RgbaImage, format: Format, quality: u8, path: &Path) -> Resu
                     o[i] = (p[i] as f32 * a + 255.0 * (1.0 - a)) as u8;
                 }
             }
-            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(w, quality.clamp(1, 100));
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(w, quality.clamp(1, 100));
+            if let Some(b) = icc {
+                let _ = enc.set_icc_profile(b.to_vec());
+            }
             rgb.write_with_encoder(enc)
         }
-        Format::Png => img.write_with_encoder(image::codecs::png::PngEncoder::new(w)),
+        Format::Png => {
+            let mut enc = image::codecs::png::PngEncoder::new(w);
+            if let Some(b) = icc {
+                let _ = enc.set_icc_profile(b.to_vec());
+            }
+            img.write_with_encoder(enc)
+        }
         Format::WebP => img.write_with_encoder(image::codecs::webp::WebPEncoder::new_lossless(w)),
         Format::Tiff => img.write_with_encoder(image::codecs::tiff::TiffEncoder::new(w)),
     };
@@ -290,8 +308,16 @@ pub fn export_one(p: &Photo, s: &ExportSettings) -> Result<PathBuf, String> {
 }
 
 fn write_finished(img: RgbaImage, stem: &str, s: &ExportSettings, from: Option<&Photo>) -> Result<PathBuf, String> {
+    // A wider color space: the numbers change and the profile goes into the file (JPEG and PNG only).
+    let (img, icc) = match crate::proof::Target::from_id(&s.space).filter(|t| *t != crate::proof::Target::Srgb) {
+        Some(t) if matches!(s.format, Format::Jpeg | Format::Png) => {
+            let (i, b) = crate::proof::to_space(&img, &t)?;
+            (i, Some(b))
+        }
+        _ => (img, None),
+    };
     let path = claim_path(Path::new(&s.dir), stem, s.format.ext()).map_err(|e| format!("Could not write to {}: {e}", s.dir))?;
-    if let Err(e) = encode(&img, s.format, s.quality, &path) {
+    if let Err(e) = encode_with_profile(&img, s.format, s.quality, &path, icc.as_deref()) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
@@ -558,6 +584,27 @@ mod tests {
         let mut heic = p.clone();
         heic.ext = "heic".into();
         assert!(replace_original(&heic, &backup).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_wider_color_space_is_saved_with_its_profile_in_jpeg_and_png_only() {
+        let d = temp("space");
+        let p = picture(&d, "a.jpg", 60, 40);
+        let has = |path: &Path, tag: &[u8]| std::fs::read(path).unwrap().windows(tag.len()).any(|w| w == tag);
+        let mut s = settings(&d);
+        s.keep_details = false;
+        let plain = export_one(&p, &s).unwrap();
+        assert!(!has(&plain, b"ICC_PROFILE"), "sRGB stays as it was");
+        s.space = "adobe".into();
+        let j = export_one(&p, &s).unwrap();
+        assert!(has(&j, b"ICC_PROFILE"));
+        assert_eq!(image::open(&j).unwrap().width(), 60);
+        s.format = Format::Png;
+        assert!(has(&export_one(&p, &s).unwrap(), b"iCCP"));
+        s.format = Format::Tiff;
+        let t = export_one(&p, &s).unwrap();
+        assert!(!has(&t, b"ICC_PROFILE"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

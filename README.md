@@ -8,7 +8,7 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.24)
+## What works today (0.25)
 
 ### Library
 
@@ -59,6 +59,7 @@ original entry stays as it was (turn off with **Edit a copy** in the main menu).
 - JPEG, PNG, lossless WebP or TIFF at full size, a long edge or a percent, with optional
   sharpening and a text watermark; contact sheets on Letter, A4 or square pages
 - **Save as** a new copy (default), or over the original file after a yes; the old file is kept aside first
+- Save in sRGB, Display P3 or Adobe RGB; the profile is stored in JPEG and PNG files
 - Exported JPEGs keep camera, lens, exposure and date; location only if you ask for it
 - Runs in the background with a progress bar; files are never overwritten
 
@@ -72,7 +73,7 @@ a private file on this computer.
 
 ### Not yet
 
-Exporting in another color space, EXIF in non-JPEG exports, watching folders for new files, and a smarter sky and
+EXIF in non-JPEG exports, watching folders for new files, and a smarter sky and
 subject finder (the current ones work from the picture itself and can guess wrong, so check Show
 mask). See [DEV-PLAN.md](DEV-PLAN.md), and [RELEASE-NOTES.md](RELEASE-NOTES.md) for every version.
 

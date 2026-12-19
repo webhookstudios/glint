@@ -116,6 +116,21 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
                     }
                 });
                 ui.end_row();
+                ui.label("Color space");
+                ui.vertical(|ui| {
+                    let carries = matches!(e.format, Format::Jpeg | Format::Png);
+                    ui.horizontal(|ui| {
+                        for t in glint_core::proof::Target::BUILT_IN {
+                            let on = if carries { e.space == t.id() } else { t == glint_core::proof::Target::Srgb };
+                            if ui.add_enabled(carries || t == glint_core::proof::Target::Srgb, egui::Button::selectable(on, t.label())).clicked() {
+                                e.space = t.id();
+                            }
+                        }
+                    });
+                    let note = if !carries { "WebP and TIFF are saved as sRGB".to_string() } else if e.space == "srgb" { "Works everywhere".to_string() } else { "Wider colors; the profile is saved in the file".to_string() };
+                    ui.label(RichText::new(note).small().color(p.muted));
+                });
+                ui.end_row();
                 ui.label("Sharpen");
                 ui.horizontal(|ui| {
                     for sh in Sharpen::ALL {

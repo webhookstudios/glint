@@ -1,4 +1,13 @@
-# Glint 0.24.0
+# Glint 0.25.0
+
+- **Export in another color space.** The Export window has a new **Color space** choice: sRGB
+  (the default, works everywhere), Display P3 or Adobe RGB. The colors are converted and the
+  profile is saved inside the JPEG or PNG, so other programs show them correctly. WebP and TIFF
+  files are always saved as sRGB, and the window says so.
+- Photos are drawn in sRGB inside Glint, so a wider space helps when the picture is shown or
+  printed somewhere that understands the profile, not by adding colors the picture did not have.
+
+## Glint 0.24.0
 
 - **Soft proofing.** In Develop, press **Y** (or the printer button in the top bar) to see the
   picture the way another color space or a printer would show it. Choose the target from the

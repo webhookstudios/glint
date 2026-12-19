@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use image::RgbaImage;
-use moxcms::{ColorProfile, DataColorSpace, Layout, RenderingIntent, Transform16BitExecutor, TransformOptions};
+use moxcms::{ColorProfile, DataColorSpace, Layout, RenderingIntent, Transform16BitExecutor, TransformExecutor, TransformOptions};
 
 /// What to proof against.
 #[derive(Clone, Debug, PartialEq)]
@@ -151,6 +151,40 @@ impl Proofer {
     }
 }
 
+/// The picture in an RGB profile's own numbers, with the profile's bytes to put in the file.
+/// Colors the profile cannot hold are brought to its nearest edge.
+pub fn to_space(img: &RgbaImage, t: &Target) -> Result<(RgbaImage, Vec<u8>), String> {
+    let (profile, bytes) = match t {
+        Target::Srgb => {
+            let p = ColorProfile::new_srgb();
+            let b = p.encode().map_err(|e| format!("{e:?}"))?;
+            (p, b)
+        }
+        Target::DisplayP3 => {
+            let p = ColorProfile::new_display_p3();
+            let b = p.encode().map_err(|e| format!("{e:?}"))?;
+            (p, b)
+        }
+        Target::AdobeRgb => {
+            let p = ColorProfile::new_adobe_rgb();
+            let b = p.encode().map_err(|e| format!("{e:?}"))?;
+            (p, b)
+        }
+        Target::File(path) => {
+            let b = std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+            (ColorProfile::new_from_slice(&b).map_err(|e| format!("{} is not a usable profile: {e:?}", path.display()))?, b)
+        }
+    };
+    if profile.color_space != DataColorSpace::Rgb {
+        return Err("Pictures can only be saved in an RGB profile".into());
+    }
+    let opts = TransformOptions { rendering_intent: RenderingIntent::RelativeColorimetric, ..Default::default() };
+    let tr = ColorProfile::new_srgb().create_transform_8bit(Layout::Rgba, &profile, Layout::Rgba, opts).map_err(|e| format!("Could not use this profile: {e:?}"))?;
+    let mut out = vec![0u8; img.as_raw().len()];
+    tr.transform(img.as_raw(), &mut out).map_err(|e| format!("{e:?}"))?;
+    Ok((RgbaImage::from_raw(img.width(), img.height(), out).unwrap(), bytes))
+}
+
 /// How far a channel must move on the way through the target to count as out of range.
 const OUT_OF_RANGE: i32 = 10;
 
@@ -190,6 +224,18 @@ mod tests {
         assert_eq!(warn.get_pixel(0, 0)[3], 0, "grey is printable");
         assert!(warn.get_pixel(2, 0)[3] > 0, "pure green is not");
         assert!(out.get_pixel(2, 0)[1] < 250 && out.get_pixel(2, 0)[0] > 10, "and prints duller");
+    }
+
+    #[test]
+    fn saving_in_another_space_changes_the_numbers_and_carries_the_profile() {
+        let img = RgbaImage::from_fn(2, 1, |x, _| image::Rgba(if x == 0 { [128, 128, 128, 255] } else { [220, 60, 40, 200] }));
+        let (out, icc) = to_space(&img, &Target::DisplayP3).unwrap();
+        assert!(icc.len() > 100 && &icc[36..40] == b"acsp", "a real profile");
+        // The same red looks less saturated in the wider space, so its numbers move toward grey; alpha stays.
+        let (a, b) = (img.get_pixel(1, 0), out.get_pixel(1, 0));
+        assert!(b[0] < a[0] && b[1] > a[1] && b[3] == 200, "{a:?} -> {b:?}");
+        assert!((out.get_pixel(0, 0)[0] as i32 - 128).abs() <= 2, "grey stays grey");
+        assert!(to_space(&img, &Target::File("/nowhere.icc".into())).is_err());
     }
 
     #[test]
