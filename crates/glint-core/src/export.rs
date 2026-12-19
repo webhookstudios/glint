@@ -112,7 +112,7 @@ pub struct ExportSettings {
     pub watermark: Option<Watermark>,
     /// Added to the file name, before the extension.
     pub suffix: String,
-    /// Copy the camera, lens, settings and date into JPEG files.
+    /// Copy the camera, lens, settings and date into the file (JPEG, PNG, WebP and TIFF).
     pub keep_details: bool,
     /// Also copy where the picture was taken (off unless asked for).
     pub keep_location: bool,
@@ -321,8 +321,14 @@ fn write_finished(img: RgbaImage, stem: &str, s: &ExportSettings, from: Option<&
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
-    if s.format == Format::Jpeg && s.keep_details && let Some(p) = from && let Ok(bytes) = std::fs::read(&path) {
-        let with = crate::exifout::insert_into_jpeg(&bytes, &crate::exifout::build(p, s.keep_location));
+    if s.keep_details && let Some(p) = from && let Ok(bytes) = std::fs::read(&path) {
+        let block = crate::exifout::build(p, s.keep_location);
+        let with = match s.format {
+            Format::Jpeg => crate::exifout::insert_into_jpeg(&bytes, &block),
+            Format::Png => crate::exifout::insert_into_png(&bytes, &block),
+            Format::WebP => crate::exifout::insert_into_webp(&bytes, &block, img.width(), img.height()),
+            Format::Tiff => crate::exifout::insert_into_tiff(&bytes, &block),
+        };
         let _ = std::fs::write(&path, with);
     }
     Ok(path)

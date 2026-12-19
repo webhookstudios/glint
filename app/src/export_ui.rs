@@ -160,14 +160,12 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
                     }
                 });
                 ui.end_row();
-                if e.format == glint_core::export::Format::Jpeg {
-                    ui.label("Details");
-                    ui.vertical(|ui| {
-                        ui.checkbox(&mut e.keep_details, "Keep camera, lens, settings and date");
-                        ui.add_enabled(e.keep_details, egui::Checkbox::new(&mut e.keep_location, "Keep where it was taken"));
-                    });
-                    ui.end_row();
-                }
+                ui.label("Details");
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut e.keep_details, "Keep camera, lens, settings and date");
+                    ui.add_enabled(e.keep_details, egui::Checkbox::new(&mut e.keep_location, "Keep where it was taken"));
+                });
+                ui.end_row();
                 ui.label("Add to name");
                 ui.add(egui::TextEdit::singleline(&mut e.suffix).hint_text("for example -web").desired_width(160.0));
                 ui.end_row();
@@ -176,7 +174,7 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
         });
         ui.add_space(6.0);
         if !over {
-            ui.label(RichText::new("Files are never overwritten: a name that is taken gets a number. Camera details can be kept in JPEG files; your original is never changed.").small().color(p.muted));
+            ui.label(RichText::new("Files are never overwritten: a name that is taken gets a number. Camera details are kept in the files unless you turn that off; your original is never changed.").small().color(p.muted));
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {

@@ -164,6 +164,154 @@ pub fn insert_into_jpeg(jpeg: &[u8], tiff: &[u8]) -> Vec<u8> {
     out
 }
 
+// ---- other file types ---------------------------------------------------------------------------
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for b in data {
+        crc ^= *b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// Puts the details in a PNG file (an `eXIf` chunk right after the header). Anything that is
+/// not a PNG comes back unchanged.
+pub fn insert_into_png(png: &[u8], tiff: &[u8]) -> Vec<u8> {
+    const SIG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    // Signature, then the header chunk: 4 length + 4 type + 13 data + 4 crc.
+    if png.len() < 33 || &png[..8] != SIG || &png[12..16] != b"IHDR" {
+        return png.to_vec();
+    }
+    let mut out = Vec::with_capacity(png.len() + tiff.len() + 12);
+    out.extend_from_slice(&png[..33]);
+    out.extend_from_slice(&(tiff.len() as u32).to_be_bytes());
+    let mut body = b"eXIf".to_vec();
+    body.extend_from_slice(tiff);
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&crc32(&body).to_be_bytes());
+    out.extend_from_slice(&png[33..]);
+    out
+}
+
+/// Puts the details in a WebP file made of one plain picture chunk (what Glint writes): the file
+/// becomes the extended kind with an `EXIF` chunk. Anything else comes back unchanged.
+pub fn insert_into_webp(webp: &[u8], tiff: &[u8], width: u32, height: u32) -> Vec<u8> {
+    if webp.len() < 20 || &webp[..4] != b"RIFF" || &webp[8..12] != b"WEBP" || !matches!(&webp[12..16], b"VP8L" | b"VP8 ") || width == 0 || height == 0 || width > 1 << 24 || height > 1 << 24 {
+        return webp.to_vec();
+    }
+    let pad = tiff.len() % 2;
+    let mut body = Vec::with_capacity(webp.len() + tiff.len() + 40);
+    body.extend_from_slice(b"WEBP");
+    body.extend_from_slice(b"VP8X");
+    body.extend_from_slice(&10u32.to_le_bytes());
+    body.extend_from_slice(&[0x08, 0, 0, 0]);
+    body.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+    body.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    body.extend_from_slice(&webp[12..]);
+    body.extend_from_slice(b"EXIF");
+    body.extend_from_slice(&(tiff.len() as u32).to_le_bytes());
+    body.extend_from_slice(tiff);
+    body.extend(std::iter::repeat_n(0u8, pad));
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
+    out
+}
+
+fn size_of_type(t: u16) -> usize {
+    match t {
+        1 | 2 | 6 | 7 => 1,
+        3 | 8 => 2,
+        4 | 9 | 11 => 4,
+        5 | 10 | 12 => 8,
+        _ => 1,
+    }
+}
+
+fn rd16(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+fn rd32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// Moves every offset in our little block's directories by `shift`, so the block can sit later
+/// in a bigger file. Returns the directory's entries (12 bytes each) as they must now read.
+fn rebase(block: &mut [u8], ifd: usize, shift: u32, depth: u32) -> Option<Vec<[u8; 12]>> {
+    let n = rd16(block, ifd)? as usize;
+    let mut entries = Vec::new();
+    for i in 0..n {
+        let at = ifd + 2 + i * 12;
+        let tag = rd16(block, at)?;
+        let typ = rd16(block, at + 2)?;
+        let count = rd32(block, at + 4)? as usize;
+        let size = size_of_type(typ) * count;
+        if tag == 0x8769 || tag == 0x8825 {
+            // Pointer to another directory in the block: move it, and the things it points to.
+            let sub = rd32(block, at + 8)? as usize;
+            if depth < 2 {
+                rebase(block, sub, shift, depth + 1)?;
+            }
+            let moved = (sub as u32 + shift).to_le_bytes();
+            block[at + 8..at + 12].copy_from_slice(&moved);
+        } else if size > 4 {
+            let off = rd32(block, at + 8)?;
+            block[at + 8..at + 12].copy_from_slice(&(off + shift).to_le_bytes());
+        }
+        entries.push(block[at..at + 12].try_into().ok()?);
+    }
+    Some(entries)
+}
+
+/// Puts the details in a little-endian TIFF file with one directory (what Glint writes): our
+/// block goes on the end and the file's directory gets the extra entries. Anything else comes
+/// back unchanged.
+pub fn insert_into_tiff(tiff_file: &[u8], block: &[u8]) -> Vec<u8> {
+    let unchanged = || tiff_file.to_vec();
+    if tiff_file.len() < 16 || &tiff_file[..4] != b"II*\0" || block.len() < 10 || &block[..4] != b"II*\0" {
+        return unchanged();
+    }
+    let Some(img_ifd) = rd32(tiff_file, 4).map(|v| v as usize) else { return unchanged() };
+    let Some(n) = rd16(tiff_file, img_ifd).map(|v| v as usize) else { return unchanged() };
+    let Some(entries_end) = img_ifd.checked_add(2 + n * 12) else { return unchanged() };
+    if entries_end + 4 > tiff_file.len() {
+        return unchanged();
+    }
+    let mut out = tiff_file.to_vec();
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    // Our block (without its 8-byte header) goes on the end; offsets inside it move to match.
+    let base = out.len();
+    let shift = base as u32 - 8;
+    let mut moved = block.to_vec();
+    let Some(ours) = rd32(&moved, 4).and_then(|v| rebase(&mut moved, v as usize, shift, 0)) else { return unchanged() };
+    out.extend_from_slice(&moved[8..]);
+    if out.len() % 2 == 1 {
+        out.push(0);
+    }
+    // The file's directory plus ours, in tag order, written fresh at the end.
+    let mut all: Vec<[u8; 12]> = (0..n).map(|i| tiff_file[img_ifd + 2 + i * 12..img_ifd + 14 + i * 12].try_into().unwrap()).collect();
+    for e in ours {
+        let tag = u16::from_le_bytes([e[0], e[1]]);
+        if !all.iter().any(|a| a[..2] == e[..2]) && tag != 274 {
+            all.push(e);
+        }
+    }
+    all.sort_by_key(|e| u16::from_le_bytes([e[0], e[1]]));
+    let new_ifd = out.len() as u32;
+    out.extend_from_slice(&(all.len() as u16).to_le_bytes());
+    for e in &all {
+        out.extend_from_slice(e);
+    }
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out[4..8].copy_from_slice(&new_ifd.to_le_bytes());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +361,38 @@ mod tests {
         let t = build(&p, true);
         assert_eq!(&t[..4], b"II*\0");
         assert_eq!(insert_into_jpeg(b"not a jpeg", &t), b"not a jpeg");
+    }
+    #[test]
+    fn details_survive_in_png_webp_and_tiff_files_and_other_data_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("glint-test-{}-exifout2", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbaImage::from_fn(32, 24, |x, y| image::Rgba([x as u8 * 7, y as u8 * 9, 120, 255]));
+        let block = build(&photo(), true);
+        for (format, ext) in [(crate::export::Format::Png, "png"), (crate::export::Format::WebP, "webp"), (crate::export::Format::Tiff, "tif")] {
+            let path = dir.join(format!("o.{ext}"));
+            crate::export::encode(&img, format, 90, &path).unwrap();
+            let plain = std::fs::read(&path).unwrap();
+            let with = match format {
+                crate::export::Format::Png => insert_into_png(&plain, &block),
+                crate::export::Format::WebP => insert_into_webp(&plain, &block, 32, 24),
+                _ => insert_into_tiff(&plain, &block),
+            };
+            assert!(with.len() > plain.len(), "{ext}");
+            std::fs::write(&path, &with).unwrap();
+            let back = image::open(&path).unwrap_or_else(|e| panic!("{ext} no longer opens: {e}")).to_rgba8();
+            assert_eq!(back.dimensions(), (32, 24), "{ext}");
+            assert_eq!(back.get_pixel(5, 5), img.get_pixel(5, 5), "{ext}: the picture is unchanged");
+            let m = crate::meta::read(&path);
+            assert_eq!(m.camera, "Test Camera X1", "{ext}");
+            assert_eq!(m.iso, 400, "{ext}");
+            assert_eq!(m.shutter, "1/250", "{ext}");
+            assert_eq!(m.taken, 1_700_000_000, "{ext}");
+            let (la, _) = m.gps.unwrap_or_else(|| panic!("{ext}: location"));
+            assert!((la - 48.8584).abs() < 0.001, "{ext}");
+        }
+        assert_eq!(insert_into_png(b"nope", &block), b"nope");
+        assert_eq!(insert_into_webp(b"nope", &block, 1, 1), b"nope");
+        assert_eq!(insert_into_tiff(b"nope", &block), b"nope");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,12 @@
-# Glint 0.28.0
+# Glint 0.29.0
+
+- **Camera details in every export format.** Exported PNG, WebP and TIFF files now keep the
+  camera, lens, exposure settings and date, as JPEG already did, and the Details choice in Export
+  shows for every format. Where it was taken is still copied only if you tick **Keep where it was
+  taken**. The picture itself is not changed, and your original is never touched.
+- Combined with 0.25, a PNG can carry both its color profile and its details.
+
+## Glint 0.28.0
 
 - **Locate…** for missing photos. Right-click a missing photo (or use the button in the details
   panel), choose **Locate…**, and pick the file where it is now. The photo keeps its rating,
