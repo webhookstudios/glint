@@ -180,6 +180,13 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
         if ready || !s.people.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.menu_button(RichText::new(icons::DOTS_THREE).size(16.0).color(p.muted), |ui| {
+                    ui.label(RichText::new("Sort people by").small().color(p.muted));
+                    for (key, label) in [("photos", "Number of photos"), ("name", "Name")] {
+                        if ui.radio(s.settings.people_sort == key, label).clicked() {
+                            s.actions.push(Action::SetPeopleSort(key.into()));
+                        }
+                    }
+                    ui.separator();
                     ui.checkbox(&mut s.show_single_faces, "Show faces seen in one photo");
                     ui.checkbox(&mut s.show_hidden_faces, "Show hidden groups");
                     ui.separator();
@@ -222,6 +229,8 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
         .filter(|x| (!x.hidden || s.show_hidden_faces) && (!x.name.is_empty() || x.photos > 1 || s.show_single_faces || x.hidden))
         .cloned()
         .collect();
+    let mut shown = shown;
+    order_people(&mut shown, &s.settings.people_sort);
     let others_all: Vec<(i64, String, Option<egui::TextureHandle>)> = shown.iter().take(60).map(|x| (x.id, x.name.clone(), s.avatar(ui.ctx(), x.id))).collect();
     for person in shown {
         if s.rename_person.as_ref().is_some_and(|r| r.0 == person.id) {
@@ -296,11 +305,21 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
                 });
             }
             ui.label(RichText::new("Tip: Ctrl+click several groups, then right-click to join them").small().color(p.muted));
-            if ui.button(format!("{}  {}", if person.hidden { icons::EYE } else { icons::EYE_SLASH }, if person.hidden { "Show again" } else { "Not a person, or hide" })).clicked() {
+            if ui.button(format!("{}  {}", if person.hidden { icons::EYE } else { icons::EYE_SLASH }, if person.hidden { "Show again" } else { "Hide this person" })).clicked() {
                 s.actions.push(Action::HidePerson(person.id, !person.hidden));
                 ui.close();
             }
         });
+    }
+}
+
+/// Puts people in the order chosen: "name" lists the named A to Z and then the unnamed, anything
+/// else lists the most photos first.
+fn order_people(list: &mut [glint_core::faces::Person], how: &str) {
+    if how == "name" {
+        list.sort_by(|a, b| a.name.is_empty().cmp(&b.name.is_empty()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then(b.photos.cmp(&a.photos)));
+    } else {
+        list.sort_by(|a, b| b.photos.cmp(&a.photos).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     }
 }
 
@@ -767,6 +786,17 @@ fn empty(ui: &mut Ui, s: &mut Studio) {
 #[cfg(test)]
 mod people_tests {
     use super::*;
+
+    #[test]
+    fn people_can_be_listed_by_photos_or_by_name() {
+        let p = |id, name: &str, photos| glint_core::faces::Person { id, name: name.into(), hidden: false, photos, avatar: Vec::new() };
+        let mut list = vec![p(1, "", 9), p(2, "bea", 3), p(3, "Al", 5), p(4, "", 20)];
+        order_people(&mut list, "photos");
+        assert_eq!(list.iter().map(|x| x.id).collect::<Vec<_>>(), vec![4, 1, 3, 2]);
+        order_people(&mut list, "name");
+        assert_eq!(list.iter().map(|x| x.id).collect::<Vec<_>>(), vec![3, 2, 4, 1], "named A to Z, then unnamed by size");
+    }
+
     use glint_core::settings::Paths;
     use std::sync::atomic::AtomicBool;
 

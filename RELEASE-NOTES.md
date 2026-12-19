@@ -1,4 +1,13 @@
-# Glint 0.35.4
+# Glint 0.36.0
+
+- **Hide a person from the right-click menu.** Right-click a group in People and choose **Hide this
+  person** (it was worded "Not a person, or hide" before). Hidden groups stay out of the list; show
+  them again from the ⋯ menu ("Show hidden groups"), where the same menu item brings one back.
+- **Sort the People list.** The ⋯ menu next to People has **Sort people by**: **Number of photos**
+  (most first, the default) or **Name** (named A to Z, then the unnamed, biggest first). Glint
+  remembers your choice.
+
+## Glint 0.35.4
 
 - **People are listed by number of photos, most first.** Named and unnamed groups sit in one list
   sorted by how many photos they are in (ties go alphabetically), so the people you photograph

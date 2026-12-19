@@ -94,6 +94,7 @@ pub enum Action {
     NotThisPerson(i64, i64),
     AskForgetFaces,
     ForgetFaces,
+    SetPeopleSort(String),
     RemoveModel(usize),
     CancelModel,
     /// Look in this folder for new photos from now on (and bring in what is there).
@@ -1404,6 +1405,10 @@ impl Studio {
             Action::NotThisPerson(photo, person) => {
                 self.catalog.not_this_person(photo, person);
                 self.refresh();
+            }
+            Action::SetPeopleSort(how) => {
+                self.settings.people_sort = how;
+                self.settings.save(&self.paths.config);
             }
             Action::AskForgetFaces => self.confirm_forget_faces = true,
             Action::ForgetFaces => {

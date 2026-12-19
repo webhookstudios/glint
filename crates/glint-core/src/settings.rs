@@ -62,6 +62,8 @@ pub struct Settings {
     pub proof: String,
     /// Folders Glint looks at for new photos while it is open.
     pub watched: Vec<String>,
+    /// How the People list is ordered: "photos" (most first) or "name".
+    pub people_sort: String,
     pub assistant_open: bool,
     /// "claude" or a preset id from the assistant.
     pub assistant_provider: String,
@@ -89,6 +91,7 @@ impl Default for Settings {
             edit_copy: true,
             proof: "srgb".into(),
             watched: Vec::new(),
+            people_sort: "photos".into(),
             assistant_open: false,
             assistant_provider: "claude".into(),
             assistant_model: String::new(),
