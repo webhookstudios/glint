@@ -1,4 +1,15 @@
-# Glint 0.20.0
+# Glint 0.21.0
+
+- **Edit a copy, keep the original.** The first time you change a photo that has never been
+  edited, Glint makes a virtual copy of it and puts your edit on the copy. The original stays
+  exactly as it was, and you stay on the picture you were working on (now the copy). Further
+  changes go on the same copy. Only the first change makes a copy; just opening Develop does not.
+- Turn it off with **Edit a copy, keep the original** in the main menu, and edits go on the photo
+  itself. Photos that already have edits, and copies, are always edited in place. Your files are
+  never changed either way.
+- Paste, Sync and the Assistant still apply directly to the photos you choose, and can be undone.
+
+## Glint 0.20.0
 
 - **Compare view.** Select two to four photos and press **C** (or right-click and choose
   **Compare**) to see them side by side, 2 across, 3 across or 2 by 2. Scroll to zoom and drag to

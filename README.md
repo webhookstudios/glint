@@ -5,9 +5,10 @@ the Sedge family of apps by webhookstudios.
 
 Your originals are never changed. Glint keeps its own list of your photos, with ratings, picks,
 color labels, albums and every edit, in a small catalog file. Edits are settings, not new files,
-so you can always go back.
+so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
+original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.20)
+## What works today (0.21)
 
 ### Library
 

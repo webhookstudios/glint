@@ -262,7 +262,40 @@ impl Studio {
         }
         let (id, edit) = (dev.id, dev.edit.clone());
         dev.saved = edit.clone();
+        let id = self.copy_first(id);
         self.store_edit(&[id], &edit);
+    }
+
+    /// When "Edit a copy" is on and this is an original that has never been edited, makes a
+    /// virtual copy and moves the open edit onto it. Returns the photo the edit belongs to.
+    fn copy_first(&mut self, id: i64) -> i64 {
+        if !self.settings.edit_copy {
+            return id;
+        }
+        let Some(p) = self.photo(id) else { return id };
+        if p.copy_of.is_some() || p.edit.is_some() {
+            return id;
+        }
+        let Some(new) = self.catalog.make_copy(id) else { return id };
+        self.refresh();
+        let swap = |v: &mut Option<i64>| {
+            if *v == Some(id) {
+                *v = Some(new);
+            }
+        };
+        swap(&mut self.viewer);
+        swap(&mut self.active);
+        swap(&mut self.anchor);
+        swap(&mut self.scroll_to);
+        if self.selected.remove(&id) {
+            self.selected.insert(new);
+        }
+        if let Some(d) = self.dev.as_mut() {
+            d.id = new;
+            d.snaps = None;
+        }
+        self.say("Editing a copy, so the original stays as it was. Turn this off in the main menu");
+        new
     }
 
     pub(crate) fn store_edit(&mut self, ids: &[i64], edit: &Edit) {

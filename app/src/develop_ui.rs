@@ -1238,6 +1238,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut s = Studio::with_paths(&ctx, paths);
+        s.settings.edit_copy = false;
         sedge_kit::install_fonts(&ctx);
         sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
         let id = s.photos[0].id;
@@ -1358,6 +1359,47 @@ mod tests {
         let mut out = ctx.run_ui(raw, |ui| crate::export_ui::sync_window(ui.ctx(), &mut s));
         out.textures_delta.clear();
         assert!(matches!(s.dialog, Some(crate::state::Dialog::Sync { .. })));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_first_change_to_a_photo_goes_onto_a_copy_unless_turned_off() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-editcopy", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        image::RgbImage::from_fn(200, 120, |x, y| image::Rgb([x as u8, y as u8, 90])).save(root.join("photos/a.png")).unwrap();
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        assert!(s.settings.edit_copy, "on by default");
+        let id = s.photos[0].id;
+        s.apply_action(&ctx, Action::Develop(id));
+        s.save_dev(true);
+        assert_eq!(s.photos.len(), 1, "opening alone makes no copy");
+        s.dev.as_mut().unwrap().edit.exposure = 0.7;
+        s.save_dev(true);
+        assert_eq!(s.photos.len(), 2);
+        let copy = s.dev.as_ref().unwrap().id;
+        assert_ne!(copy, id);
+        assert_eq!(s.viewer, Some(copy));
+        assert_eq!(s.photo(copy).unwrap().copy_of, Some(id));
+        assert_eq!(s.photo(copy).unwrap().edit.as_ref().unwrap().exposure, 0.7);
+        assert!(s.catalog.photo(id).unwrap().edit.is_none(), "the original keeps no edit");
+        // More changes stay on the copy.
+        s.dev.as_mut().unwrap().edit.exposure = 0.9;
+        s.save_dev(true);
+        assert_eq!(s.photos.len(), 2);
+        assert_eq!(s.catalog.photo(copy).unwrap().edit.unwrap().exposure, 0.9);
+
+        // Off: the edit goes on the photo itself.
+        s.apply_action(&ctx, Action::LeaveDevelop);
+        s.settings.edit_copy = false;
+        s.apply_action(&ctx, Action::Develop(id));
+        s.dev.as_mut().unwrap().edit.exposure = -0.3;
+        s.save_dev(true);
+        assert_eq!(s.photos.len(), 2);
+        assert_eq!(s.catalog.photo(id).unwrap().edit.unwrap().exposure, -0.3);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1572,6 +1614,7 @@ mod tests {
         glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
         let ctx = egui::Context::default();
         let mut s = Studio::with_paths(&ctx, paths);
+        s.settings.edit_copy = false;
         sedge_kit::install_fonts(&ctx);
         sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
         let id = s.photos[0].id;

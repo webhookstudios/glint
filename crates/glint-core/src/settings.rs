@@ -56,6 +56,8 @@ pub struct Settings {
     /// What the sync window last had ticked, and whether it evens out brightness.
     pub sync: crate::develop::PasteParts,
     pub sync_match: bool,
+    /// Develop makes a virtual copy the first time an unedited photo is changed, and edits that.
+    pub edit_copy: bool,
     pub assistant_open: bool,
     /// "claude" or a preset id from the assistant.
     pub assistant_provider: String,
@@ -80,6 +82,7 @@ impl Default for Settings {
             paste: Default::default(),
             sync: Default::default(),
             sync_match: false,
+            edit_copy: true,
             assistant_open: false,
             assistant_provider: "claude".into(),
             assistant_model: String::new(),

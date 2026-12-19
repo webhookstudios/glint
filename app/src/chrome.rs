@@ -35,6 +35,9 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
                 if kit::theme_picker(ui, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
                     s.settings.save(&s.paths.config);
                 }
+                if ui.checkbox(&mut s.settings.edit_copy, "Edit a copy, keep the original").on_hover_text("The first time you change a photo, Glint makes a virtual copy and edits that. Your file is never changed either way.").changed() {
+                    s.settings.save(&s.paths.config);
+                }
                 ui.separator();
                 if ui.button(format!("{}  Import a folder…", icons::FOLDER_PLUS)).clicked() {
                     s.actions.push(Action::PickFolder);
