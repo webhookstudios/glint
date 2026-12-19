@@ -82,6 +82,10 @@ pub enum Action {
     WatchFolder(String),
     UnwatchFolder(String),
     PickWatch,
+    /// Look for photos whose files are gone.
+    CheckMissing,
+    /// Ask before removing every photo whose file is gone.
+    AskRemoveMissing,
     StartReplace,
     CancelExport,
     Quit,
@@ -139,6 +143,8 @@ enum ExportMsg {
 }
 
 /// How often the watched folders are looked at.
+/// How often photos are checked for missing files.
+const MISSING_EVERY: Duration = Duration::from_secs(60);
 const WATCH_EVERY: Duration = Duration::from_secs(10);
 
 pub struct ExportJob {
@@ -191,6 +197,12 @@ pub struct Studio {
     pub redo_steps: Vec<BatchStep>,
     pub dialog: Option<Dialog>,
     pub confirm_remove: Option<Vec<i64>>,
+    /// Photos whose file could not be found at the last look.
+    pub missing: HashSet<i64>,
+    missing_job: Option<Receiver<HashSet<i64>>>,
+    /// Say what the next look finds, even when nothing changed (the user asked for it).
+    missing_say: bool,
+    missing_due: Instant,
     /// A look at the watched folders that is running, and when the next one is due.
     watch_job: Option<Receiver<Result<usize, String>>>,
     watch_due: Instant,
@@ -253,6 +265,10 @@ impl Studio {
             redo_steps: Vec::new(),
             dialog: None,
             confirm_remove: None,
+            missing: HashSet::new(),
+            missing_job: None,
+            missing_say: false,
+            missing_due: Instant::now(),
             watch_job: None,
             watch_due: Instant::now(),
             export_over: false,
@@ -392,6 +408,10 @@ impl Studio {
         let tops: HashSet<i64> = self.photos.iter().filter(|p| p.stack == Some(p.id)).map(|p| p.id).collect();
         let open = &self.open_stacks;
         self.photos.retain(|p| p.stack.is_none_or(|s| s == p.id || open.contains(&s) || !tops.contains(&s)));
+        if self.filter.scope == Scope::Missing {
+            let gone = &self.missing;
+            self.photos.retain(|p| gone.contains(&p.id));
+        }
         self.total = self.catalog.count();
         self.folders = self.catalog.folders();
         self.years = self.catalog.years();
@@ -588,6 +608,52 @@ impl Studio {
             let p = self.queued_imports.remove(0);
             self.start_import(ctx, p);
         }
+    }
+
+    /// Looks (in the background) for photos whose files are gone: when Glint starts, then once a
+    /// minute, and when asked. Nothing is removed; they are only marked.
+    pub fn poll_missing(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.missing_job {
+            match rx.try_recv() {
+                Ok(found) => {
+                    self.missing_job = None;
+                    self.missing_due = Instant::now() + MISSING_EVERY;
+                    let changed = found != self.missing;
+                    self.missing = found;
+                    if changed {
+                        self.refresh();
+                    }
+                    if std::mem::take(&mut self.missing_say) {
+                        self.say(if self.missing.is_empty() { "All files are where Glint expects them".to_string() } else { format!("{} missing. Right-click Missing files in the sidebar to remove them from Glint", plural(self.missing.len(), "file is", "files are")) });
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.missing_job = None;
+                    self.missing_due = Instant::now() + MISSING_EVERY;
+                }
+            }
+        }
+        ctx.request_repaint_after(MISSING_EVERY);
+        if Instant::now() < self.missing_due {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let (db, ctx2) = (self.paths.catalog_file(), ctx.clone());
+        std::thread::spawn(move || {
+            let files = glint_core::catalog::Catalog::open(&db).map(|c| c.all_files()).unwrap_or_default();
+            let mut gone = HashSet::new();
+            let mut seen: HashMap<String, bool> = HashMap::new();
+            for (id, path) in files {
+                let here = *seen.entry(path.clone()).or_insert_with(|| Path::new(&path).exists());
+                if !here {
+                    gone.insert(id);
+                }
+            }
+            let _ = tx.send(gone);
+            ctx2.request_repaint();
+        });
+        self.missing_job = Some(rx);
     }
 
     /// Makes the next look at the watched folders happen now (for tests).
@@ -940,6 +1006,9 @@ impl Studio {
                     }
                 }
             }
+            Action::Develop(id) if self.missing.contains(&id) => {
+                self.say("This photo's file is missing, so it cannot be edited. Its settings are kept");
+            }
             Action::Develop(id) => {
                 self.select_only(id);
                 self.viewer = Some(id);
@@ -1021,6 +1090,17 @@ impl Studio {
             }
             Action::ChooseProfile => self.pick(ctx, Pick::Profile),
             Action::PickWatch => self.pick(ctx, Pick::Watch),
+            Action::CheckMissing => {
+                self.missing_due = Instant::now();
+                self.missing_say = true;
+            }
+            Action::AskRemoveMissing => {
+                if self.missing.is_empty() {
+                    self.say("No missing files found");
+                } else {
+                    self.confirm_remove = Some(self.missing.iter().copied().collect());
+                }
+            }
             Action::WatchFolder(dir) => {
                 if !self.settings.watched.contains(&dir) {
                     self.settings.watched.push(dir.clone());
@@ -1224,7 +1304,13 @@ impl Studio {
                     let next = self.neighbor_after(&ids);
                     self.catalog.remove(&ids);
                     self.loader.forget(&ids);
-                    self.say(format!("Removed {} from Glint. The files are still on your computer.", plural(ids.len(), "photo", "photos")));
+                    let all_gone = ids.iter().all(|i| self.missing.contains(i));
+                    self.say(if all_gone { format!("Removed {} whose files were missing", plural(ids.len(), "photo", "photos")) } else { format!("Removed {} from Glint. The files are still on your computer.", plural(ids.len(), "photo", "photos")) });
+                    let live: HashSet<i64> = self.catalog.all_files().into_iter().map(|f| f.0).collect();
+                    self.missing.retain(|i| live.contains(i));
+                    if self.missing.is_empty() && self.filter.scope == Scope::Missing {
+                        self.filter.scope = Scope::All;
+                    }
                     self.refresh_keeping_viewer(next);
                 }
             }

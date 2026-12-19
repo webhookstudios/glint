@@ -47,6 +47,14 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
                     s.actions.push(Action::PickFiles);
                     ui.close();
                 }
+                if ui.button(format!("{}  Check for missing files", icons::WARNING)).on_hover_text("Find photos whose file was moved or deleted. They are only marked").clicked() {
+                    s.actions.push(Action::CheckMissing);
+                    ui.close();
+                }
+                if !s.missing.is_empty() && ui.button(format!("{}  Remove missing photos…", icons::TRASH)).clicked() {
+                    s.actions.push(Action::AskRemoveMissing);
+                    ui.close();
+                }
                 if ui.button(format!("{}  Watch a folder…", icons::EYE)).on_hover_text("Bring in new photos that appear in a folder while Glint is open").clicked() {
                     s.actions.push(Action::PickWatch);
                     ui.close();

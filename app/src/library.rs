@@ -50,6 +50,18 @@ pub fn show_sidebar(ui: &mut Ui, s: &mut Studio) {
         if nav_row(ui, scope == Scope::All, icons::IMAGES, "All photos", Some(s.total)).clicked() {
             s.actions.push(Action::SetScope(Scope::All));
         }
+        if !s.missing.is_empty() {
+            let r = nav_row(ui, scope == Scope::Missing, icons::WARNING, "Missing files", Some(s.missing.len() as i64)).on_hover_text("Photos whose file Glint cannot find. Nothing is removed unless you ask");
+            if r.clicked() {
+                s.actions.push(Action::SetScope(Scope::Missing));
+            }
+            r.context_menu(|ui| {
+                if ui.button(format!("{}  Remove these from Glint…", icons::TRASH)).clicked() {
+                    s.actions.push(Action::AskRemoveMissing);
+                    ui.close();
+                }
+            });
+        }
         if s.total > 0 && nav_row(ui, scope == Scope::LastImport, icons::CLOCK_COUNTER_CLOCKWISE, "Last import", None).clicked() {
             s.actions.push(Action::SetScope(Scope::LastImport));
         }
@@ -346,7 +358,8 @@ fn cell_ui(ui: &mut Ui, s: &mut Studio, photo: &Photo, rect: Rect, mods: egui::M
     let inner = rect.shrink(5.0);
     let (w, h) = photo.shown_size();
     let aspect = if w > 0 && h > 0 { w as f32 / h as f32 } else { 1.5 };
-    let tint = if photo.flag < 0 { Color32::from_white_alpha(90) } else { Color32::WHITE };
+    let gone = s.missing.contains(&photo.id);
+    let tint = if photo.flag < 0 || gone { Color32::from_white_alpha(if gone { 70 } else { 90 }) } else { Color32::WHITE };
     match s.loader.thumb(photo) {
         Some(Some(tex)) => {
             let ta = tex.resolution()[0] as f32 / tex.resolution()[1].max(1) as f32;
@@ -386,6 +399,11 @@ fn cell_ui(ui: &mut Ui, s: &mut Studio, photo: &Photo, rect: Rect, mods: egui::M
     }
     if photo.edit.is_some() {
         painter.text(Pos2::new(rect.right() - 34.0, rect.top() + 13.0), Align2::CENTER_CENTER, icons::SLIDERS_HORIZONTAL, FontId::proportional(14.0), p.accent);
+    }
+    if gone {
+        let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 26.0), Vec2::new(78.0, 20.0));
+        painter.rect_filled(r, CornerRadius::same(6), Color32::from_rgb(0xB0, 0x46, 0x3E));
+        painter.text(r.center(), Align2::CENTER_CENTER, format!("{}  Missing", icons::WARNING), FontId::proportional(11.0), Color32::WHITE);
     }
     let mut toggle: Option<i64> = None;
     if let Some(top) = photo.stack {

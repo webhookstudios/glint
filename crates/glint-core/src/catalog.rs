@@ -59,6 +59,8 @@ pub enum Scope {
     Folder(String),
     Album(i64),
     Year(i64),
+    /// Photos whose file cannot be found. The app knows which; the catalog returns everything.
+    Missing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -324,6 +326,12 @@ impl Catalog {
         self.db.query_row(&format!("SELECT {COLS} FROM photos WHERE id=?1"), [id], row_to_photo).ok()
     }
 
+    /// Every entry's id and file path (virtual copies included).
+    pub fn all_files(&self) -> Vec<(i64, String)> {
+        let Ok(mut st) = self.db.prepare("SELECT id, path FROM photos") else { return Vec::new() };
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|r| r.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
     pub fn count(&self) -> i64 {
         self.db.query_row("SELECT COUNT(*) FROM photos", [], |r| r.get(0)).unwrap_or(0)
     }
@@ -332,7 +340,7 @@ impl Catalog {
         let mut wh: Vec<String> = Vec::new();
         let mut args: Vec<Value> = Vec::new();
         match &f.scope {
-            Scope::All => {}
+            Scope::All | Scope::Missing => {}
             Scope::LastImport => wh.push("batch=(SELECT MAX(batch) FROM photos)".into()),
             Scope::Folder(d) => {
                 wh.push("folder=?".into());

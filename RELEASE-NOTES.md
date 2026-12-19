@@ -1,4 +1,16 @@
-# Glint 0.26.0
+# Glint 0.27.0
+
+- **Missing files are marked.** When a photo's file has been moved, renamed or deleted outside
+  Glint, its picture is dimmed with a red **Missing** tag, and the details panel says so. Glint
+  checks when it starts, once a minute after that, and when you choose **Check for missing
+  files** in the main menu. Nothing is removed on its own, and the photo's rating, settings and
+  album places are kept.
+- A **Missing files** entry appears in the sidebar while there are any. Click it to see them,
+  right-click it (or use the main menu) for **Remove these from Glint…**, which asks first.
+- A missing photo cannot be opened for editing (there is nothing to edit); if the file comes
+  back, for example when a drive is plugged in again, the mark goes away on the next check.
+
+## Glint 0.26.0
 
 - **Watch folders.** Glint can keep an eye on a folder and bring in new photos that appear in it
   while Glint is open, like pictures copied from a card or saved by another program. Use

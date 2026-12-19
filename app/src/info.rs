@@ -45,6 +45,9 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         } else {
             ui.label(kit::display(&photo.name, 17.0));
         }
+        if s.missing.contains(&photo.id) {
+            ui.label(RichText::new(format!("{}  The file is missing: {}", icons::WARNING, photo.path)).small().color(egui::Color32::from_rgb(0xD9, 0x5A, 0x52)));
+        }
         if let Some(top) = photo.stack {
             let n = s.stack_sizes.get(&top).copied().unwrap_or(0);
             ui.label(RichText::new(format!("{}  In a stack of {}{}", icons::STACK_SIMPLE, n, if top == photo.id { ", on top" } else { "" })).small().color(p.muted));

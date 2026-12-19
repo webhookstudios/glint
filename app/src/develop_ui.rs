@@ -1682,6 +1682,52 @@ mod tests {
     }
 
     #[test]
+    fn photos_whose_files_are_gone_are_marked_not_removed_until_asked() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-missing", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for n in ["a", "b", "c"] {
+            image::RgbImage::from_fn(40, 30, |x, y| image::Rgb([x as u8, y as u8, 9])).save(root.join(format!("photos/{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        assert_eq!(s.photos.len(), 3);
+        let gone = s.photos.iter().find(|p| p.name == "b.png").unwrap().id;
+        s.apply_action(&ctx, Action::AskRemoveMissing);
+        assert!(s.confirm_remove.is_none(), "nothing missing yet");
+        s.select_only(gone);
+        s.apply_action(&ctx, Action::MakeCopy);
+        std::fs::remove_file(root.join("photos/b.png")).unwrap();
+        s.apply_action(&ctx, Action::CheckMissing);
+        for _ in 0..300 {
+            s.poll_missing(&ctx);
+            if !s.missing.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(s.missing.len(), 2, "the photo and its virtual copy");
+        assert!(s.toast.as_ref().is_some_and(|t| t.text.contains("missing")));
+        assert_eq!(s.catalog.count(), 4, "still in the library");
+        s.apply_action(&ctx, Action::Develop(gone));
+        assert!(s.dev.is_none(), "cannot edit a missing file");
+        // The Missing view lists only them.
+        s.apply_action(&ctx, Action::SetScope(glint_core::catalog::Scope::Missing));
+        assert_eq!(s.photos.len(), 2);
+        // Asking to remove them, and saying yes.
+        s.apply_action(&ctx, Action::AskRemoveMissing);
+        assert_eq!(s.confirm_remove.as_ref().map(|v| v.len()), Some(2));
+        s.apply_action(&ctx, Action::ConfirmRemove);
+        assert_eq!(s.catalog.count(), 2);
+        assert!(s.missing.is_empty());
+        assert_eq!(s.filter.scope, glint_core::catalog::Scope::All);
+        assert!(root.join("photos/a.png").exists() && root.join("photos/c.png").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_survey_shows_many_photos_and_lets_you_take_some_out() {
         let root = std::env::temp_dir().join(format!("glint-test-{}-survey", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

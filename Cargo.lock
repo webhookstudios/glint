@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "glint"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1456,7 +1456,7 @@ dependencies = [
 
 [[package]]
 name = "glint-core"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "ab_glyph",
  "base64 0.22.1",
@@ -3345,7 +3345,7 @@ dependencies = [
 
 [[package]]
 name = "sedge-kit"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "egui",
  "egui-phosphor",

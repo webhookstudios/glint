@@ -257,6 +257,7 @@ impl eframe::App for GlintApp {
         self.studio.loader.pump(&ctx);
         self.studio.poll_import();
         self.studio.poll_watch(&ctx);
+        self.studio.poll_missing(&ctx);
         self.studio.poll_picker(&ctx);
         self.studio.poll_export();
         self.studio.poll_sync();
