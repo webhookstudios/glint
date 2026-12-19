@@ -270,6 +270,11 @@ impl Dev {
     }
 
     /// Takes finished pictures and asks for a new one when the settings changed. Once per frame.
+    /// Draws the picture again (for example after a model was downloaded that masks use).
+    pub fn redraw(&mut self) {
+        self.sent = None;
+    }
+
     pub fn pump(&mut self, ctx: &egui::Context) {
         let mut newest = None;
         while let Ok(m) = self.rx.try_recv() {

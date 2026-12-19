@@ -2,6 +2,7 @@
 //! Glint's engine: the photo catalog, folder import, EXIF reading and thumbnails.
 //! Nothing here touches the original files; they are only ever read.
 
+pub mod ai;
 pub mod assistant;
 pub mod camera;
 pub mod catalog;

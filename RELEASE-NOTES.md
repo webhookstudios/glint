@@ -1,4 +1,18 @@
-# Glint 0.29.0
+# Glint 0.30.0
+
+- **A much better Subject mask.** Glint can now use a small picture model (a 4.4 MB download)
+  to find the main thing in a picture: a person, an animal, an object. On test photos it picks
+  a bear on a path, people in front of a castle and a whiteboard page where the picture-based
+  finder grabbed the wrong area. It runs on your computer; nothing is sent anywhere.
+- **Download it when you want it.** In Local edits, add a Subject mask and press **Download the
+  subject model**, or use **Picture models** in the main menu (also where you remove it). Glint
+  checks the file against a fixed fingerprint before keeping it. Without the model, Subject
+  masks work as before.
+- Existing Subject masks use the model as soon as it is installed. Reach and Feather still work.
+- The first mask after Glint starts takes about a second while the model loads; after that it is
+  quick, and small tone changes do not run it again.
+
+## Glint 0.29.0
 
 - **Camera details in every export format.** Exported PNG, WebP and TIFF files now keep the
   camera, lens, exposure settings and date, as JPEG already did, and the Details choice in Export

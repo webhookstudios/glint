@@ -8,7 +8,7 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.29)
+## What works today (0.30)
 
 ### Library
 
@@ -42,7 +42,7 @@ original entry stays as it was (turn off with **Edit a copy** in the main menu).
   clarity, sharpening, noise reduction, remove halos, vignette, and a live histogram
 - **Crop:** shape presets, straighten, turn and mirror, **perspective** (with auto straighten) and
   **lens fixes** (distortion and color fringing)
-- **Local edits** (M): brush, linear, radial, sky, subject, brightness-range and color-range masks,
+- **Local edits** (M): brush, linear, radial, sky, subject, brightness-range and color-range masks (Subject can use a small downloadable model for much better results),
   each with its own tone and color sliders; invert, show the mask. **Spot removal** heals or clones
   round patches, with a movable source.
 - **Soft proofing** (Y): see the picture through sRGB, Display P3, Adobe RGB, or a printer's .icc profile, with the colors it can't show marked in grey
@@ -75,7 +75,7 @@ a private file on this computer.
 
 ### Not yet
 
-A smarter sky and subject finder (the current ones work from the picture itself and can guess
+A model for the Sky mask (the current sky finder works from the picture itself and can guess
 wrong, so check Show mask). See [DEV-PLAN.md](DEV-PLAN.md), and [RELEASE-NOTES.md](RELEASE-NOTES.md) for every version.
 
 ## Build

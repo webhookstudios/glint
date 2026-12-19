@@ -1,0 +1,7 @@
+Picture models (downloaded by the user, not included in Glint)
+
+Subject finder: U2-Net (small version, "u2netp"), by Xuebin Qin et al., Apache License 2.0.
+https://github.com/xuebinqin/U-2-Net
+The file is fetched from the rembg project's release page and checked against a fixed SHA-256
+fingerprint before it is kept. It runs on this computer with the `tract` inference library
+(MIT or Apache-2.0). Nothing about your pictures is sent anywhere.

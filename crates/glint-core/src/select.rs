@@ -330,9 +330,13 @@ pub fn sky(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Raster {
 
 // ---- subject ---------------------------------------------------------------------------------------
 
-/// Finds the thing that stands out: different in color from the picture's edges, in sharper focus,
+/// Finds the main thing in the picture. With the subject model downloaded it asks the model;
+/// otherwise it looks for what stands out: different in color from the picture's edges, in sharper focus,
 /// and nearer the middle. `sensitivity` 0 to 1: higher takes in more.
 pub fn subject(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Raster {
+    if let Some(r) = subject_from_model(img, sensitivity, feather_amount) {
+        return r;
+    }
     let full = Small::new(img, 768);
     let (fw, fh) = (full.w, full.h);
     let small = Small::new(img, 192);
@@ -505,12 +509,31 @@ pub fn subject(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Raster
     }
     // Up to a larger size and let the edges of the real picture shape the mask.
     let rough = resize_v(&box_blur(&keep, sw, sh, 1), sw, sh, fw, fh);
+    finish_subject(&full, rough, feather_amount)
+}
+
+/// Lets the edges of the real picture shape a rough mask, softens it and gives it a crisp edge.
+fn finish_subject(full: &Small, rough: Vec<f32>, feather_amount: f32) -> Raster {
+    let (fw, fh) = (full.w, full.h);
     let r = ((fw.max(fh) as f32) * 0.012).round().max(3.0) as usize;
     let snapped = guided(&full.y, &rough, fw, fh, r, 0.004);
     let v = feather(&snapped, fw, fh, feather_amount.clamp(0.0, 1.0) * fw.max(fh) as f32 * 0.02);
     // A touch of contrast so the edge is crisp but not hard.
     let v = v.iter().map(|x| smooth(0.25, 0.75, *x)).collect();
     Raster { w: fw, h: fh, v }
+}
+
+/// The subject as the downloaded model sees it, when it is installed.
+fn subject_from_model(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Option<Raster> {
+    let probs = crate::ai::subject_map(img)?;
+    let side = crate::ai::side();
+    let full = Small::new(img, 768);
+    // More sensitive takes in more: the cut-off moves down as sensitivity goes up.
+    let t = sensitivity.clamp(0.0, 1.0);
+    let mid = 0.62 - 0.4 * t;
+    let soft: Vec<f32> = probs.iter().map(|p| smooth(mid - 0.2, mid + 0.2, *p)).collect();
+    let rough = resize_v(&soft, side, side, full.w, full.h);
+    Some(finish_subject(&full, rough, feather_amount))
 }
 
 #[cfg(test)]

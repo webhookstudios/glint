@@ -42,12 +42,14 @@ pub struct LocalState {
     pub spot_size: f32,
     pub spot_heal: bool,
     pub show_mask: bool,
+    /// Set by the Subject options' Download button; the screen turns it into an action.
+    pub get_model: bool,
     mask_tex: Option<(Local, f32, u64, egui::TextureHandle)>,
 }
 
 impl Default for LocalState {
     fn default() -> Self {
-        Self { tool: Tool::Move, sel: None, sel_spot: None, brush: BrushCfg::default(), spot_size: 0.025, spot_heal: true, show_mask: false, mask_tex: None }
+        Self { tool: Tool::Move, sel: None, sel_spot: None, brush: BrushCfg::default(), spot_size: 0.025, spot_heal: true, show_mask: false, get_model: false, mask_tex: None }
     }
 }
 
@@ -454,7 +456,15 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
                 small_header(ui, "Subject");
                 value_slider(ui, "Reach", sensitivity, 0.0..=1.0, 100.0, "");
                 value_slider(ui, "Feather", feather, 0.0..=1.0, 100.0, "");
-                ui.label(RichText::new("Picks what stands out from the edges of the picture. Use Invert for the background.").small().color(p.muted));
+                if glint_core::ai::installed(&glint_core::ai::SUBJECT) {
+                    ui.label(RichText::new("Found with the subject model on this computer. Use Invert for the background.").small().color(p.muted));
+                } else {
+                    ui.label(RichText::new("Picks what stands out from the edges of the picture. Use Invert for the background.").small().color(p.muted));
+                    ui.label(RichText::new(format!("For people, animals and objects, a small model does much better ({:.1} MB, runs on this computer).", glint_core::ai::SUBJECT.size as f32 / 1_000_000.0)).small().color(p.muted));
+                    if ui.small_button(format!("{}  Download the subject model", icons::DOWNLOAD_SIMPLE)).clicked() {
+                        dev.local.get_model = true;
+                    }
+                }
             }
             Shape::Luminance { lo, hi, feather } => {
                 small_header(ui, "Brightness range");

@@ -47,6 +47,26 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
                     s.actions.push(Action::PickFiles);
                     ui.close();
                 }
+                ui.menu_button(format!("{}  Picture models", icons::SPARKLE), |ui| {
+                    for (i, m) in glint_core::ai::ALL.iter().enumerate() {
+                        let have = glint_core::ai::installed(m);
+                        ui.label(RichText::new(format!("{} ({:.1} MB, {})", m.label, m.size as f32 / 1_000_000.0, m.license)).small().color(p.muted));
+                        if let Some(j) = s.model_job.as_ref().filter(|j| j.index == i) {
+                            ui.add(egui::ProgressBar::new(j.fraction()).desired_width(180.0));
+                            if ui.button("Stop").clicked() {
+                                s.actions.push(Action::CancelModel);
+                            }
+                        } else if have {
+                            if ui.button("Remove").clicked() {
+                                s.actions.push(Action::RemoveModel(i));
+                                ui.close();
+                            }
+                        } else if ui.button(format!("{}  Download", icons::DOWNLOAD_SIMPLE)).clicked() {
+                            s.actions.push(Action::GetModel(i));
+                        }
+                    }
+                    ui.label(RichText::new("Small models that run on this computer and make Subject masks more accurate. Nothing is sent anywhere.").small().color(p.muted));
+                });
                 if ui.button(format!("{}  Check for missing files", icons::WARNING)).on_hover_text("Find photos whose file was moved or deleted. They are only marked").clicked() {
                     s.actions.push(Action::CheckMissing);
                     ui.close();

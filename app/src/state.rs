@@ -78,6 +78,10 @@ pub enum Action {
     AskReplace,
     /// Pick an .icc file to proof against.
     ChooseProfile,
+    /// Download, remove or stop a picture model (index into `ai::ALL`).
+    GetModel(usize),
+    RemoveModel(usize),
+    CancelModel,
     /// Look in this folder for new photos from now on (and bring in what is there).
     WatchFolder(String),
     UnwatchFolder(String),
@@ -150,6 +154,20 @@ enum ExportMsg {
 const MISSING_EVERY: Duration = Duration::from_secs(60);
 const WATCH_EVERY: Duration = Duration::from_secs(10);
 
+pub struct ModelJob {
+    rx: Receiver<Result<(), String>>,
+    progress: Arc<std::sync::atomic::AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    pub index: usize,
+    pub total: u64,
+}
+
+impl ModelJob {
+    pub fn fraction(&self) -> f32 {
+        (self.progress.load(Ordering::Relaxed) as f32 / self.total.max(1) as f32).clamp(0.0, 1.0)
+    }
+}
+
 pub struct ExportJob {
     rx: Receiver<ExportMsg>,
     cancel: Arc<AtomicBool>,
@@ -200,6 +218,8 @@ pub struct Studio {
     pub redo_steps: Vec<BatchStep>,
     pub dialog: Option<Dialog>,
     pub confirm_remove: Option<Vec<i64>>,
+    /// A picture model being downloaded.
+    pub model_job: Option<ModelJob>,
     /// Photos whose file could not be found at the last look.
     pub missing: HashSet<i64>,
     pub(crate) missing_job: Option<Receiver<HashSet<i64>>>,
@@ -243,6 +263,7 @@ impl Studio {
         let catalog = Catalog::open(&paths.catalog_file()).or_else(|_| Catalog::open_memory()).expect("catalog");
         let filter = Filter { sort: Sort::from_key(&settings.sort), ..Default::default() };
         glint_core::thumbs::set_raw_cache(paths.raw_cache());
+        glint_core::ai::set_dir(paths.data.join("models"));
         let loader = Loader::new(ctx, paths.cache.clone());
         let mut s = Self {
             paths,
@@ -270,6 +291,7 @@ impl Studio {
             redo_steps: Vec::new(),
             dialog: None,
             confirm_remove: None,
+            model_job: None,
             missing: HashSet::new(),
             missing_job: None,
             missing_say: false,
@@ -667,6 +689,23 @@ impl Studio {
         self.missing.retain(|i| !ids.contains(i));
         self.refresh();
         self.say(if found > 1 { format!("Found {} in the new place", plural(found, "photo", "photos")) } else { "Found it. The photo keeps its rating and settings".to_string() });
+    }
+
+    /// Takes news from a model download. Call once per frame.
+    pub fn poll_models(&mut self) {
+        let Some(job) = &self.model_job else { return };
+        let Ok(r) = job.rx.try_recv() else { return };
+        let name = glint_core::ai::ALL.get(job.index).map(|m| m.label.to_lowercase()).unwrap_or_default();
+        self.model_job = None;
+        match r {
+            Ok(()) => {
+                self.say(format!("The {name} is ready. Masks that look for it use it now"));
+                if let Some(d) = self.dev.as_mut() {
+                    d.redraw();
+                }
+            }
+            Err(e) => self.say(format!("Could not get the {name}: {e}")),
+        }
     }
 
     /// Looks (in the background) for photos whose files are gone: when Glint starts, then once a
@@ -1149,6 +1188,43 @@ impl Studio {
             }
             Action::ChooseProfile => self.pick(ctx, Pick::Profile),
             Action::PickWatch => self.pick(ctx, Pick::Watch),
+            Action::GetModel(i) => {
+                let Some(m) = glint_core::ai::ALL.get(i).copied() else { return };
+                if self.model_job.is_some() {
+                    self.say("A download is already running");
+                } else if glint_core::ai::installed(m) {
+                    self.say(format!("{} is already installed", m.label));
+                } else {
+                    let (tx, rx) = mpsc::channel();
+                    let progress = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let (p2, c2, ctx2) = (progress.clone(), cancel.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let r = glint_core::ai::download(m, &c2, |done, _| {
+                            p2.store(done, Ordering::Relaxed);
+                            ctx2.request_repaint();
+                        });
+                        let _ = tx.send(r);
+                        ctx2.request_repaint();
+                    });
+                    self.model_job = Some(ModelJob { rx, progress, cancel, index: i, total: m.size });
+                    self.say(format!("Downloading the {} ({:.1} MB)", m.label.to_lowercase(), m.size as f32 / 1_000_000.0));
+                }
+            }
+            Action::RemoveModel(i) => {
+                if let Some(m) = glint_core::ai::ALL.get(i).copied() {
+                    glint_core::ai::remove(m);
+                    self.say(format!("Removed the {}. Masks use the picture-based finder again", m.label.to_lowercase()));
+                    if let Some(d) = self.dev.as_mut() {
+                        d.redraw();
+                    }
+                }
+            }
+            Action::CancelModel => {
+                if let Some(j) = &self.model_job {
+                    j.cancel.store(true, Ordering::Relaxed);
+                }
+            }
             Action::Locate(id) => {
                 if self.picker.is_none() {
                     self.locate_for = Some(id);
