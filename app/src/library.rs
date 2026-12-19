@@ -373,8 +373,27 @@ fn cell_ui(ui: &mut Ui, s: &mut Studio, photo: &Photo, rect: Rect, mods: egui::M
     if photo.edit.is_some() {
         painter.text(Pos2::new(rect.right() - 34.0, rect.top() + 13.0), Align2::CENTER_CENTER, icons::SLIDERS_HORIZONTAL, FontId::proportional(14.0), p.accent);
     }
+    let mut toggle: Option<i64> = None;
+    if let Some(top) = photo.stack {
+        let is_top = top == photo.id;
+        let open = s.open_stacks.contains(&top);
+        let label = if is_top { format!("{}  {}", icons::STACK_SIMPLE, s.stack_sizes.get(&top).copied().unwrap_or(0)) } else { icons::STACK_SIMPLE.to_string() };
+        let w = if is_top { 40.0 } else { 22.0 };
+        let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.bottom() - 46.0), Vec2::new(w, 16.0));
+        let br = ui.interact(r, ui.scope_id().with(("stack", photo.id)), Sense::click());
+        let fill = if open { p.accent } else { Color32::from_black_alpha(140) };
+        let painter = ui.painter();
+        painter.rect_filled(r, CornerRadius::same(5), fill);
+        painter.text(r.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if open { p.accent_fg } else { Color32::WHITE });
+        br.clone().on_hover_text(if open { "Close this stack" } else { "Open this stack" });
+        if br.clicked() {
+            toggle = Some(top);
+        }
+    }
+    let painter = ui.painter();
     if photo.copy_of.is_some() {
-        let r = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.bottom() - 46.0), Vec2::new(22.0, 16.0));
+        let x = if photo.stack.is_some() { if photo.stack == Some(photo.id) { 50.0 } else { 34.0 } } else { 6.0 };
+        let r = Rect::from_min_size(Pos2::new(rect.left() + x, rect.bottom() - 46.0), Vec2::new(22.0, 16.0));
         painter.rect_filled(r, CornerRadius::same(5), Color32::from_black_alpha(140));
         painter.text(r.center(), Align2::CENTER_CENTER, icons::COPY_SIMPLE, FontId::proportional(11.0), Color32::WHITE);
     }
@@ -384,7 +403,9 @@ fn cell_ui(ui: &mut Ui, s: &mut Studio, photo: &Photo, rect: Rect, mods: egui::M
         painter.text(r.center(), Align2::CENTER_CENTER, "RAW", FontId::proportional(10.0), Color32::WHITE);
     }
 
-    if resp.clicked() {
+    if let Some(top) = toggle {
+        s.actions.push(Action::ToggleStack(top));
+    } else if resp.clicked() {
         s.click_select(photo.id, mods);
     }
     if resp.secondary_clicked() && !s.selected.contains(&photo.id) {
@@ -420,6 +441,29 @@ fn context_menu(ui: &mut Ui, s: &mut Studio, photo: &Photo) {
     }
     if s.clip.is_some() && ui.button(format!("{}  Paste settings…", icons::CLIPBOARD_TEXT)).on_hover_text("Choose which settings to paste").clicked() {
         s.actions.push(Action::OpenPaste);
+        ui.close();
+    }
+    if n > 1 && ui.button(format!("{}  Stack photos", icons::STACK_SIMPLE)).on_hover_text("Group the selected photos under the first (Ctrl+G)").clicked() {
+        s.actions.push(Action::StackSelected);
+        ui.close();
+    }
+    if let Some(top) = photo.stack {
+        let open = s.open_stacks.contains(&top);
+        if ui.button(format!("{}  {} stack", icons::STACK_SIMPLE, if open { "Close" } else { "Open" })).clicked() {
+            s.actions.push(Action::ToggleStack(top));
+            ui.close();
+        }
+        if top != photo.id && ui.button(format!("{}  Make top of stack", icons::STACK_SIMPLE)).on_hover_text("Show this photo when the stack is closed").clicked() {
+            s.actions.push(Action::MakeStackTop(photo.id));
+            ui.close();
+        }
+        if ui.button(format!("{}  Unstack", icons::STACK_SIMPLE)).on_hover_text("Ungroup the whole stack (Ctrl+Shift+G)").clicked() {
+            s.actions.push(Action::Unstack);
+            ui.close();
+        }
+    }
+    if ui.button(format!("{}  Stack bursts", icons::STACK_SIMPLE)).on_hover_text("Group shots taken within 2 seconds of each other. Uses the selection, or everything shown when fewer than two are selected").clicked() {
+        s.actions.push(Action::AutoStack);
         ui.close();
     }
     if ui.button(format!("{}  Make virtual copy", icons::COPY_SIMPLE)).on_hover_text("Another version of the same file with its own settings (Ctrl+')").clicked() {

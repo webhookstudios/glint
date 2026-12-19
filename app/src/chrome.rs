@@ -191,6 +191,7 @@ fn shortcuts(ui: &mut Ui) {
         ("Choose what to paste", "Ctrl+Alt+V"),
         ("Sync settings onto the other selected photos", "Ctrl+Shift+S"),
         ("Make a virtual copy", "Ctrl+'"),
+        ("Stack the selected photos, or unstack", "Ctrl+G, Ctrl+Shift+G"),
         ("Undo or redo a paste, sync or reset on several photos", "Ctrl+Alt+Z, Ctrl+Alt+Shift+Z"),
         ("Show or hide details", "I"),
         ("Focus the search", "Ctrl+F"),

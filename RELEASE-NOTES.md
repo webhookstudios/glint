@@ -1,4 +1,18 @@
-# Glint 0.18.0
+# Glint 0.19.0
+
+- **Stacks.** Group photos that belong together, like a burst or a few tries at the same shot,
+  so they show as one thumbnail. Select two or more and choose **Stack photos** (right-click, or
+  Ctrl+G); the first becomes the top. A number on the thumbnail shows how many are inside. Click
+  it to open or close the stack. **Make top of stack** picks which photo shows when it is
+  closed, and **Unstack** (Ctrl+Shift+G) puts them all back.
+- **Stack bursts** finds shots taken within 2 seconds of each other, same camera and folder,
+  and stacks them for you. It uses your selection, or everything shown when fewer than two are
+  selected. Photos already in a stack are left alone.
+- A closed stack is removed from Glint as a whole. Ratings, flags and exports act on the photo you
+  can see. Open the stack to treat each photo on its own.
+- Older catalogs get the new column on first open; nothing else changes.
+
+## Glint 0.18.0
 
 - **Undo for changes to several photos.** Paste, Sync, Reset and Assistant changes can now be
   taken back. A message with an **Undo** button appears after each one (it stays for a few

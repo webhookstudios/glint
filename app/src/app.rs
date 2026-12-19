@@ -76,6 +76,11 @@ impl GlintApp {
                     acts.push(Action::UndoBatch);
                 }
             }
+            if i.consume_shortcut(&KeyboardShortcut::new(cmd | Modifiers::SHIFT, Key::G)) {
+                acts.push(Action::Unstack);
+            } else if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::G)) {
+                acts.push(Action::StackSelected);
+            }
             if i.consume_shortcut(&KeyboardShortcut::new(cmd, Key::Quote)) {
                 acts.push(Action::MakeCopy);
             }

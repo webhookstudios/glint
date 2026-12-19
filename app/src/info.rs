@@ -45,6 +45,10 @@ pub fn show(ui: &mut Ui, s: &mut Studio) {
         } else {
             ui.label(kit::display(&photo.name, 17.0));
         }
+        if let Some(top) = photo.stack {
+            let n = s.stack_sizes.get(&top).copied().unwrap_or(0);
+            ui.label(RichText::new(format!("{}  In a stack of {}{}", icons::STACK_SIMPLE, n, if top == photo.id { ", on top" } else { "" })).small().color(p.muted));
+        }
         if photo.copy_of.is_some() {
             ui.label(RichText::new(format!("{}  Virtual copy: the same file, with its own settings", icons::COPY_SIMPLE)).small().color(p.muted));
         } else if s.catalog.copies_of(photo.id) > 0 {

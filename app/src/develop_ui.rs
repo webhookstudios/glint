@@ -1458,6 +1458,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn stacks_hide_their_members_until_opened_and_go_away_with_the_photos() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-stacks", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for n in ["a", "b", "c", "d"] {
+            image::RgbImage::from_fn(60, 40, |x, y| image::Rgb([x as u8, y as u8, 80])).save(root.join(format!("photos/{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        s.apply_action(&ctx, Action::StackSelected);
+        assert_eq!(s.photos.len(), 4, "nothing selected, nothing stacked");
+        let ids: Vec<i64> = s.photos.iter().map(|p| p.id).collect();
+        s.selected = ids[..3].iter().copied().collect();
+        s.apply_action(&ctx, Action::StackSelected);
+        assert_eq!(s.photos.len(), 2, "three become one thumbnail");
+        let top = s.active.unwrap();
+        assert_eq!(s.stack_sizes[&top], 3);
+        assert!(s.photo(top).unwrap().stack == Some(top));
+        // Open it, close it.
+        s.apply_action(&ctx, Action::ToggleStack(top));
+        assert_eq!(s.photos.len(), 4);
+        let other = s.photos.iter().find(|p| p.stack == Some(top) && p.id != top).unwrap().id;
+        s.apply_action(&ctx, Action::MakeStackTop(other));
+        assert_eq!(s.photos.len(), 2);
+        assert_eq!(s.active, Some(other));
+        // Removing a closed stack removes all of it.
+        s.select_only(other);
+        s.apply_action(&ctx, Action::AskRemove);
+        assert_eq!(s.confirm_remove.as_ref().map(|v| v.len()), Some(3));
+        s.confirm_remove = None;
+        // Unstack puts everything back.
+        s.apply_action(&ctx, Action::Unstack);
+        assert_eq!(s.photos.len(), 4);
+        assert!(s.photos.iter().all(|p| p.stack.is_none()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn frame_events(ctx: &egui::Context, s: &mut Studio, events: Vec<egui::Event>) -> Rect {
         let mut central = Rect::NOTHING;
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0))), events, ..Default::default() };

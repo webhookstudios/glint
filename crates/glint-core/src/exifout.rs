@@ -173,7 +173,7 @@ mod tests {
             id: 1, path: String::new(), folder: String::new(), name: "a.jpg".into(), ext: "jpg".into(), size: 0, mtime: 0,
             taken: 1_700_000_000, width: 0, height: 0, camera: "Test Camera X1".into(), lens: "50mm Prime".into(), iso: 400,
             aperture: 2.8, shutter: "1/250".into(), focal: 50.0, orientation: 6, gps: Some((48.8584, -2.2945)), rating: 0, flag: 0,
-            label: 0, raw: false, batch: 0, edit: None, copy_of: None,
+            label: 0, raw: false, batch: 0, edit: None, copy_of: None, stack: None,
         }
     }
 

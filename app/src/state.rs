@@ -1,7 +1,7 @@
 //! Everything the window knows: the catalog, what is shown, what is selected, and the actions
 //! the screens ask for.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,6 +51,14 @@ pub enum Action {
     OpenSync,
     /// Make a virtual copy of each photo the keys act on.
     MakeCopy,
+    /// Group the selected photos into one stack, topped by the first.
+    StackSelected,
+    Unstack,
+    /// Open or close a stack in the grid.
+    ToggleStack(i64),
+    MakeStackTop(i64),
+    /// Stack shots taken within a couple of seconds of each other.
+    AutoStack,
     /// Take back the last paste, sync, reset or applied Assistant change, or put it back.
     UndoBatch,
     RedoBatch,
@@ -151,6 +159,10 @@ pub struct Studio {
     pub export: Option<ExportJob>,
     pub sync: Option<SyncJob>,
     pub toast: Option<Toast>,
+    /// Photos in each stack (top photo id to count), counting ones hidden by a closed stack.
+    pub stack_sizes: HashMap<i64, usize>,
+    /// Stacks shown open. The others show only their top photo.
+    pub open_stacks: HashSet<i64>,
     pub undo_steps: Vec<BatchStep>,
     pub redo_steps: Vec<BatchStep>,
     pub dialog: Option<Dialog>,
@@ -203,6 +215,8 @@ impl Studio {
             export: None,
             sync: None,
             toast: None,
+            stack_sizes: HashMap::new(),
+            open_stacks: HashSet::new(),
             undo_steps: Vec::new(),
             redo_steps: Vec::new(),
             dialog: None,
@@ -299,6 +313,16 @@ impl Studio {
     /// Reads the catalog again: the photos shown and the sidebar lists.
     pub fn refresh(&mut self) {
         self.photos = self.catalog.query(&self.filter);
+        // Stacks: a closed stack shows only its top photo (when that photo is in the results).
+        self.stack_sizes.clear();
+        for p in &self.photos {
+            if let Some(s) = p.stack {
+                *self.stack_sizes.entry(s).or_insert(0) += 1;
+            }
+        }
+        let tops: HashSet<i64> = self.photos.iter().filter(|p| p.stack == Some(p.id)).map(|p| p.id).collect();
+        let open = &self.open_stacks;
+        self.photos.retain(|p| p.stack.is_none_or(|s| s == p.id || open.contains(&s) || !tops.contains(&s)));
         self.total = self.catalog.count();
         self.folders = self.catalog.folders();
         self.years = self.catalog.years();
@@ -813,6 +837,49 @@ impl Studio {
                 }
                 None => self.say("Nothing to redo"),
             },
+            Action::StackSelected => {
+                let ids: Vec<i64> = self.photos.iter().filter(|p| self.selected.contains(&p.id)).map(|p| p.id).collect();
+                match self.catalog.stack(&ids) {
+                    Some(top) => {
+                        self.open_stacks.remove(&top);
+                        self.refresh();
+                        self.select_only(top);
+                        self.say(format!("Stacked {}. Click the number on the photo to open or close the stack", plural(ids.len(), "photo", "photos")));
+                    }
+                    None => self.say("Select two or more photos to stack"),
+                }
+            }
+            Action::Unstack => {
+                let ids: Vec<i64> = self.all_in_stacks(&self.targets());
+                self.catalog.unstack(&ids);
+                self.refresh();
+                self.say("Unstacked");
+            }
+            Action::ToggleStack(top) => {
+                if !self.open_stacks.remove(&top) {
+                    self.open_stacks.insert(top);
+                }
+                let hidden = self.active.is_some_and(|a| self.photo(a).is_some_and(|p| p.stack == Some(top) && p.id != top));
+                self.refresh();
+                if hidden && self.index_of(top).is_some() {
+                    self.select_only(top);
+                }
+            }
+            Action::MakeStackTop(id) => {
+                self.catalog.make_stack_top(id);
+                self.open_stacks.remove(&id);
+                self.refresh();
+                self.select_only(id);
+            }
+            Action::AutoStack => {
+                let mut pool: Vec<Photo> = self.photos.iter().filter(|p| self.selected.contains(&p.id)).cloned().collect();
+                if pool.len() < 2 {
+                    pool = self.catalog.query(&self.filter);
+                }
+                let n = self.catalog.auto_stack(&pool, 2);
+                self.refresh();
+                self.say(if n == 0 { "No bursts found (shots within 2 seconds of each other)".to_string() } else { format!("Made {} from bursts", plural(n, "stack", "stacks")) });
+            }
             Action::MakeCopy => {
                 self.save_dev(true);
                 let ids = self.targets();
@@ -857,6 +924,16 @@ impl Studio {
             }
             Action::AskRemove => {
                 let ids = self.targets();
+                // A closed stack goes as a whole.
+                let closed: Vec<i64> = ids.iter().copied().filter(|i| self.stack_sizes.get(i).is_some_and(|n| *n > 1) && !self.open_stacks.contains(i)).collect();
+                let mut ids = ids;
+                if !closed.is_empty() {
+                    for p in self.catalog.query(&self.filter) {
+                        if p.stack.is_some_and(|s| closed.contains(&s)) && !ids.contains(&p.id) {
+                            ids.push(p.id);
+                        }
+                    }
+                }
                 if !ids.is_empty() {
                     self.confirm_remove = Some(ids);
                 }
@@ -910,6 +987,20 @@ impl Studio {
                 self.select_only(v);
             }
         }
+    }
+
+    /// These photos plus everyone in their stacks (including photos a closed stack hides).
+    pub fn all_in_stacks(&self, ids: &[i64]) -> Vec<i64> {
+        let tops: HashSet<i64> = ids.iter().filter_map(|i| self.photo(*i).and_then(|p| p.stack)).collect();
+        let mut out: Vec<i64> = ids.to_vec();
+        if !tops.is_empty() {
+            for p in self.catalog.query(&self.filter) {
+                if p.stack.is_some_and(|s| tops.contains(&s)) && !out.contains(&p.id) {
+                    out.push(p.id);
+                }
+            }
+        }
+        out
     }
 
     fn edit(&mut self, f: impl FnOnce(&Catalog, &[i64])) {

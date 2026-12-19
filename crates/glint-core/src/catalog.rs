@@ -39,6 +39,8 @@ pub struct Photo {
     pub edit: Option<crate::develop::Edit>,
     /// For a virtual copy: the photo it is another version of. Same file, its own edit and marks.
     pub copy_of: Option<i64>,
+    /// The stack this photo is in: the id of the stack's top photo. None when not stacked.
+    pub stack: Option<i64>,
 }
 
 impl Photo {
@@ -100,11 +102,35 @@ pub struct Filter {
     pub sort: Sort,
 }
 
+/// Runs of photos taken within `gap` seconds of the one before, same camera and folder, two or
+/// more long, oldest shot first. Photos with no time, or already in a stack, are skipped.
+pub fn burst_groups(photos: &[Photo], gap: i64) -> Vec<Vec<i64>> {
+    let mut v: Vec<&Photo> = photos.iter().filter(|p| p.taken > 0 && p.stack.is_none() && p.copy_of.is_none()).collect();
+    v.sort_by(|a, b| (&a.folder, &a.camera, a.taken, &a.name).cmp(&(&b.folder, &b.camera, b.taken, &b.name)));
+    let mut out: Vec<Vec<i64>> = Vec::new();
+    let mut run: Vec<&Photo> = Vec::new();
+    for p in v {
+        if let Some(l) = run.last()
+            && (l.folder != p.folder || l.camera != p.camera || p.taken - l.taken > gap)
+        {
+            if run.len() > 1 {
+                out.push(run.iter().map(|x| x.id).collect());
+            }
+            run.clear();
+        }
+        run.push(p);
+    }
+    if run.len() > 1 {
+        out.push(run.iter().map(|x| x.id).collect());
+    }
+    out
+}
+
 pub struct Catalog {
     db: Connection,
 }
 
-const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,(SELECT json FROM edits WHERE photo_id=photos.id),copy_of";
+const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,(SELECT json FROM edits WHERE photo_id=photos.id),copy_of,stack";
 
 fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
     let lat: Option<f64> = r.get(17)?;
@@ -135,6 +161,7 @@ fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
         batch: r.get(23)?,
         edit: r.get::<_, Option<String>>(24)?.and_then(|j| serde_json::from_str(&j).ok()),
         copy_of: r.get(25)?,
+        stack: r.get(26)?,
     })
 }
 
@@ -227,6 +254,10 @@ impl Catalog {
                 }
             }
             self.db.execute_batch("PRAGMA foreign_keys=ON;")?;
+        }
+        let has_stack: bool = self.db.query_row("SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name='stack'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(true);
+        if !has_stack {
+            self.db.execute_batch("ALTER TABLE photos ADD COLUMN stack INTEGER;")?;
         }
         // A file is in the catalog once; its virtual copies share the path.
         self.db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS photos_path ON photos(path) WHERE copy_of IS NULL;")
@@ -417,6 +448,64 @@ impl Catalog {
                 let _ = st.execute([id]);
             }
         }
+        self.tidy_stacks();
+    }
+
+    /// Puts the photos in one stack, topped by the first of them. Photos that were in other
+    /// stacks leave them. Fewer than two photos make no stack.
+    pub fn stack(&self, ids: &[i64]) -> Option<i64> {
+        if ids.len() < 2 {
+            return None;
+        }
+        let top = ids[0];
+        if let Ok(mut st) = self.db.prepare("UPDATE photos SET stack=?1 WHERE id=?2") {
+            for id in ids {
+                let _ = st.execute(params![top, id]);
+            }
+        }
+        self.tidy_stacks();
+        Some(top)
+    }
+
+    /// Takes photos out of their stacks.
+    pub fn unstack(&self, ids: &[i64]) {
+        if let Ok(mut st) = self.db.prepare("UPDATE photos SET stack=NULL WHERE id=?1") {
+            for id in ids {
+                let _ = st.execute([id]);
+            }
+        }
+        self.tidy_stacks();
+    }
+
+    /// Makes a photo the top of its stack.
+    pub fn make_stack_top(&self, id: i64) {
+        let Some(s) = self.photo(id).and_then(|p| p.stack) else { return };
+        let _ = self.db.execute("UPDATE photos SET stack=?1 WHERE stack=?2", params![id, s]);
+    }
+
+    /// Dissolves stacks that are down to one photo, and gives a stack a new top when its top
+    /// photo is gone.
+    fn tidy_stacks(&self) {
+        let dangling: Vec<(i64, i64)> = self
+            .db
+            .prepare("SELECT stack, MIN(id) FROM photos WHERE stack IS NOT NULL AND NOT EXISTS (SELECT 1 FROM photos t WHERE t.id=photos.stack) GROUP BY stack")
+            .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map(|rows| rows.filter_map(Result::ok).collect()))
+            .unwrap_or_default();
+        for (old, new) in dangling {
+            let _ = self.db.execute("UPDATE photos SET stack=?1 WHERE stack=?2", params![new, old]);
+        }
+        let _ = self.db.execute_batch("UPDATE photos SET stack=NULL WHERE stack IS NOT NULL AND (SELECT COUNT(*) FROM photos q WHERE q.stack=photos.stack)<2;");
+    }
+
+    /// Stacks runs of shots taken within `gap` seconds of each other (a burst) with the same
+    /// camera in the same folder. Photos already stacked are left alone. Returns how many
+    /// stacks were made.
+    pub fn auto_stack(&self, photos: &[Photo], gap: i64) -> usize {
+        let groups = burst_groups(photos, gap);
+        for g in &groups {
+            self.stack(g);
+        }
+        groups.len()
     }
 
     /// (folder, photo count), busiest path order.
@@ -580,6 +669,56 @@ mod tests {
         let c = Catalog::open(&file).unwrap();
         assert_eq!(c.count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stacks_group_photos_pick_a_top_and_tidy_themselves() {
+        let c = Catalog::open_memory().unwrap();
+        let ids: Vec<i64> = (0..5).map(|i| c.insert(&photo(&format!("{i}.jpg"), "/p", 1_700_000_000 + i)).unwrap().unwrap()).collect();
+        assert_eq!(c.stack(&ids[..1]), None, "one photo is no stack");
+        assert_eq!(c.stack(&ids[0..3]), Some(ids[0]));
+        assert!(ids[0..3].iter().all(|i| c.photo(*i).unwrap().stack == Some(ids[0])));
+        assert_eq!(c.photo(ids[3]).unwrap().stack, None);
+        c.make_stack_top(ids[2]);
+        assert!(ids[0..3].iter().all(|i| c.photo(*i).unwrap().stack == Some(ids[2])));
+        // Taking out the top gives the stack a new top; taking out down to one dissolves it.
+        c.remove(&[ids[2]]);
+        assert!(ids[0..2].iter().all(|i| c.photo(*i).unwrap().stack == Some(ids[0])));
+        c.unstack(&[ids[1]]);
+        assert_eq!(c.photo(ids[0]).unwrap().stack, None, "a stack of one is no stack");
+        // Moving a photo to a new stack takes it out of the old one.
+        c.stack(&[ids[0], ids[1], ids[3]]);
+        c.stack(&[ids[3], ids[4]]);
+        assert_eq!(c.photo(ids[3]).unwrap().stack, Some(ids[3]));
+        assert_eq!(c.photo(ids[0]).unwrap().stack, Some(ids[0]));
+        // Virtual copies are not stacked with their original.
+        let copy = c.make_copy(ids[0]).unwrap();
+        assert_eq!(c.photo(copy).unwrap().stack, None);
+    }
+
+    #[test]
+    fn bursts_are_found_by_time_camera_and_folder() {
+        let c = Catalog::open_memory().unwrap();
+        let mk = |n: &str, f: &str, cam: &str, t: i64| Photo { camera: cam.into(), ..photo(n, f, t) };
+        for p in [
+            mk("a1", "/p", "X", 1000), mk("a2", "/p", "X", 1001), mk("a3", "/p", "X", 1002),
+            mk("b1", "/p", "X", 1100), // alone
+            mk("c1", "/p", "X", 1200), mk("c2", "/p", "X", 1200),
+            mk("d1", "/p", "Y", 1200), // another camera at the same moment
+            mk("e1", "/q", "X", 1200), // another folder
+            mk("n1", "/p", "X", 0), mk("n2", "/p", "X", 0), // no time
+        ] {
+            c.insert(&p).unwrap();
+        }
+        let all = c.query(&Filter::default());
+        let names = |g: &Vec<i64>| g.iter().map(|id| all.iter().find(|p| p.id == *id).unwrap().name.clone()).collect::<Vec<_>>();
+        let mut groups: Vec<Vec<String>> = burst_groups(&all, 2).iter().map(names).collect();
+        groups.sort();
+        assert_eq!(groups, vec![vec!["a1", "a2", "a3"], vec!["c1", "c2"]]);
+        assert_eq!(c.auto_stack(&all, 2), 2);
+        let after = c.query(&Filter::default());
+        assert!(burst_groups(&after, 2).is_empty(), "already stacked photos are left alone");
+        assert_eq!(after.iter().filter(|p| p.stack.is_some()).count(), 5);
     }
 
     #[test]
