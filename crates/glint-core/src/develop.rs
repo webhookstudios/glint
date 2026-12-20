@@ -734,7 +734,7 @@ pub fn auto_tone(img: &RgbaImage) -> [f32; 6] {
         if l.is_empty() {
             return (0.45, 0.02, 0.98);
         }
-        l.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        l.sort_by(|a, b| a.total_cmp(b));
         let at = |q: f32| l[((l.len() - 1) as f32 * q) as usize];
         (at(0.5), at(0.01), at(0.99))
     };

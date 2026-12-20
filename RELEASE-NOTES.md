@@ -1,4 +1,17 @@
-# Glint 0.38.0
+# Glint 0.38.1
+
+A check of the Develop screen and the rest of the app.
+
+- **Fixed: the Copy / Paste / Sync / Reset all buttons at the bottom of Develop were cut off** in the
+  narrow side panel ("Reset all" showed as "Re"). They now wrap onto a second line.
+- **Fixed: slider names that did not fit** (Noise reduction, Remove halos). The name column is wider
+  and the slider is now called **Noise**.
+- **A clear warning if the library file cannot be opened** (for example another copy of Glint is
+  using it). Before, Glint showed an empty library and quietly saved nothing.
+- Masks that sort brightness values can no longer stop Glint on an odd pixel value.
+- The Picture models menu now mentions the face models too.
+
+## Glint 0.38.0
 
 - **Add a camera from a DNG file.** In Develop, a RAW photo's **Camera colors** menu now has **Add
   colors from a DNG file…**. Pick a DNG made from your camera's RAW files (any free DNG converter

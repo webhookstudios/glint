@@ -485,7 +485,7 @@ fn slider_with(ui: &mut Ui, label: &str, v: &mut f32, range: RangeInclusive<f32>
     let (lo, hi) = (*range.start(), *range.end());
     let id = ui.next_auto_id();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-    let (label_w, value_w) = (84.0, 40.0);
+    let (label_w, value_w) = (98.0, 40.0);
     // The number on the right can be typed into (double-click it); everything else is the slider.
     let value_rect = Rect::from_min_max(Pos2::new(rect.right() - value_w, rect.top()), rect.max);
     let resp = ui.interact(Rect::from_min_max(rect.min, Pos2::new(value_rect.left(), rect.bottom())), id, Sense::click_and_drag());
@@ -733,8 +733,9 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, custom: &[(String,
     });
     egui::Panel::bottom("dev_footer").frame(egui::Frame::NONE).show_separator_line(false).show(ui, |ui| {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        // Wraps when the panel is narrow, so "Reset all" is never cut off.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             if ui.button("Copy").on_hover_text("Copy these settings (Ctrl+Shift+C)").clicked() {
                 actions.push(Action::CopyEdit);
             }
@@ -849,7 +850,7 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, custom: &[(String,
                 }
                 slider(ui, "Clarity", &mut e.clarity, -100.0..=100.0, 1.0, 0);
                 slider(ui, "Sharpening", &mut e.sharpen, 0.0..=100.0, 1.0, 0);
-                slider(ui, "Noise reduction", &mut e.noise, 0.0..=100.0, 1.0, 0);
+                slider(ui, "Noise", &mut e.noise, 0.0..=100.0, 1.0, 0);
                 slider(ui, "Color noise", &mut e.noise_color, 0.0..=100.0, 1.0, 0);
                 slider(ui, "Remove halos", &mut e.defringe, 0.0..=100.0, 1.0, 0);
             }

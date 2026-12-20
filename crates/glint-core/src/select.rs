@@ -394,7 +394,7 @@ pub fn subject(img: &RgbaImage, sensitivity: f32, feather_amount: f32) -> Raster
     let _ = yb;
     let norm = |v: &mut Vec<f32>| {
         let mut sorted = v.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sorted.sort_by(|a, b| a.total_cmp(b));
         let top = sorted[(sorted.len() as f32 * 0.98) as usize].max(1e-4);
         v.iter_mut().for_each(|x| *x = (*x / top).min(1.0));
     };

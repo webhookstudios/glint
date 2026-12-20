@@ -320,7 +320,9 @@ impl Studio {
 
     pub fn with_paths(ctx: &egui::Context, paths: Paths) -> Self {
         let settings = Settings::load(&paths.config);
-        let catalog = Catalog::open(&paths.catalog_file()).or_else(|_| Catalog::open_memory()).expect("catalog");
+        let opened = Catalog::open(&paths.catalog_file());
+        let library_unreadable = opened.as_ref().err().map(|e| e.to_string());
+        let catalog = opened.or_else(|_| Catalog::open_memory()).expect("catalog");
         let filter = Filter { sort: Sort::from_key(&settings.sort), ..Default::default() };
         glint_core::thumbs::set_raw_cache(paths.raw_cache());
         glint_core::ai::set_dir(paths.data.join("models"));
@@ -393,6 +395,13 @@ impl Studio {
         };
         s.user_presets = std::fs::read_to_string(s.paths.config.join("presets.json")).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         s.refresh();
+        if let Some(why) = library_unreadable {
+            // Better a plain warning than a silently empty library that forgets everything.
+            s.say(format!("Could not open your library ({why}). Nothing will be saved this time. Close other copies of Glint and start it again"));
+            if let Some(t) = s.toast.as_mut() {
+                t.until = Instant::now() + Duration::from_secs(30);
+            }
+        }
         s
     }
 

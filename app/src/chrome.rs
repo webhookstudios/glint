@@ -69,7 +69,7 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
                             s.actions.push(Action::GetModel(i));
                         }
                     }
-                    ui.label(RichText::new("Small models that run on this computer and make Subject masks more accurate. Nothing is sent anywhere.").small().color(p.muted));
+                    ui.label(RichText::new("Small models that run on this computer: the subject finder for masks, and the face models for People. Nothing is sent anywhere.").small().color(p.muted));
                 });
                 if ui.button(format!("{}  Check for missing files", icons::WARNING)).on_hover_text("Find photos whose file was moved or deleted. They are only marked").clicked() {
                     s.actions.push(Action::CheckMissing);
