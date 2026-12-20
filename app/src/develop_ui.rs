@@ -658,7 +658,7 @@ pub fn show_panel(ui: &mut Ui, s: &mut Studio) {
         return;
     }
     match dev.pane {
-        Pane::Edit => edit_pane(ui, dev, &s.clip, &mut s.actions),
+        Pane::Edit => edit_pane(ui, dev, &s.clip, &s.custom_cameras, &mut s.actions),
         Pane::History => {
             pane_title(ui, "History");
             history(ui, dev);
@@ -719,7 +719,7 @@ fn presets_pane(ui: &mut Ui, dev: &mut Dev, yours: &[(String, Edit)], save: &mut
     }
 }
 
-fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<Action>) {
+fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, custom: &[(String, String)], actions: &mut Vec<Action>) {
     pane_title(ui, "Edit");
     histogram(ui, dev);
     ui.add_space(6.0);
@@ -758,7 +758,7 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
         match tab {
             0 => {
                 if *raw {
-                    camera_row(ui, camera, profile, actions);
+                    camera_row(ui, camera, profile, custom, actions);
                 }
                 if head(ui, "Light", e.exposure != 0.0 || e.contrast != 0.0 || e.highlights != 0.0 || e.shadows != 0.0 || e.whites != 0.0 || e.blacks != 0.0) {
                     (e.exposure, e.contrast, e.highlights, e.shadows, e.whites, e.blacks) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
@@ -875,7 +875,7 @@ fn camera_brands() -> &'static Vec<(&'static str, Vec<&'static glint_core::camer
 
 /// For a RAW photo: which camera's colors it is developed with. Automatic follows the camera named
 /// in the file; the menu lists every camera Glint has colors for, grouped by brand.
-fn camera_row(ui: &mut Ui, camera: &str, profile: &Option<String>, actions: &mut Vec<Action>) {
+fn camera_row(ui: &mut Ui, camera: &str, profile: &Option<String>, custom: &[(String, String)], actions: &mut Vec<Action>) {
     use glint_core::camera as cam;
     let p = kit::palette(ui.ctx());
     let auto = cam::find(None, camera).map(|c| cam::label(c));
@@ -891,6 +891,25 @@ fn camera_row(ui: &mut Ui, camera: &str, profile: &Option<String>, actions: &mut
             actions.push(Action::SetCameraProfile(None));
             ui.close();
         }
+        if !custom.is_empty() {
+            ui.menu_button(if profile.as_deref().is_some_and(|c| custom.iter().any(|(n, _)| n == c)) { format!("Your cameras  {}", icons::CHECK) } else { "Your cameras".to_string() }, |ui| {
+                for (name, json) in custom {
+                    ui.horizontal(|ui| {
+                        if ui.radio(profile.as_deref() == Some(name.as_str()), name.strip_prefix("Custom: ").unwrap_or(name)).clicked() {
+                            actions.push(Action::SetCameraProfile(Some((name.clone(), Some(json.clone())))));
+                            ui.close();
+                        }
+                        if ui.small_button(icons::X).on_hover_text("Forget this camera").clicked() {
+                            actions.push(Action::ForgetCustomCamera(name.clone()));
+                        }
+                    });
+                }
+            });
+        }
+        if ui.button(format!("{}  Add colors from a DNG file…", icons::FILE_PLUS)).on_hover_text("Pick a DNG made from this camera's RAW files (for example with a free DNG converter). Glint reads the camera's color data from it and keeps it for your other photos.").clicked() {
+            actions.push(Action::AddCameraFromDng);
+            ui.close();
+        }
         ui.separator();
         egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
             for (brand, models) in camera_brands() {
@@ -900,7 +919,7 @@ fn camera_row(ui: &mut Ui, camera: &str, profile: &Option<String>, actions: &mut
                         for m in models {
                             let l = cam::label(m);
                             if ui.radio(profile.as_deref() == Some(l.as_str()), m.model).clicked() {
-                                actions.push(Action::SetCameraProfile(Some(l)));
+                                actions.push(Action::SetCameraProfile(Some((l, None))));
                                 ui.close();
                             }
                         }

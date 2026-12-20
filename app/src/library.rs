@@ -1062,9 +1062,19 @@ mod people_tests {
         let id = s.photos[0].id;
         s.dev = Some(crate::dev::Dev::open(&ctx, &s.photos[0].clone()));
         let label = glint_core::camera::label(glint_core::camera::cameras().next().unwrap());
-        s.apply_action(&ctx, Action::SetCameraProfile(Some(label.clone())));
+        s.apply_action(&ctx, Action::SetCameraProfile(Some((label.clone(), None))));
         assert_eq!(s.photo(id).unwrap().profile.as_deref(), Some(label.as_str()));
         assert_eq!(s.dev.as_ref().unwrap().profile.as_deref(), Some(label.as_str()), "the editor reopened with it");
+        // A camera made from a DNG file keeps its own colors with the photo.
+        let colors = glint_core::camera::cameras().next().unwrap().colors();
+        let json = serde_json::to_string(&colors).unwrap();
+        s.catalog.save_custom_camera("Custom: Tiny T1", &json);
+        s.apply_action(&ctx, Action::SetCameraProfile(Some(("Custom: Tiny T1".into(), Some(json.clone())))));
+        assert_eq!(s.photo(id).unwrap().profile.as_deref(), Some("Custom: Tiny T1"));
+        assert_eq!(glint_core::camera::resolve(s.photo(id).unwrap().profile.as_deref(), s.photo(id).unwrap().profile_colors.as_deref()), Some(colors));
+        assert_eq!(s.custom_cameras.len(), 1, "it is listed for other photos");
+        s.apply_action(&ctx, Action::ForgetCustomCamera("Custom: Tiny T1".into()));
+        assert!(s.custom_cameras.is_empty());
         s.apply_action(&ctx, Action::SetCameraProfile(None));
         assert_eq!(s.photo(id).unwrap().profile, None);
         let _ = std::fs::remove_dir_all(&root);

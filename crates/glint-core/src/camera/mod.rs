@@ -91,6 +91,35 @@ pub fn find(make: Option<&str>, model: &str) -> Option<&'static Camera> {
     }
 }
 
+/// The colour data a RAW file is developed with: what a table camera has, or what a DNG file carries.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Colors {
+    /// DNG calibration-illuminant codes of the two matrices.
+    pub illuminant: [u16; 2],
+    pub color_matrix: [Option<[[f64; 3]; 3]>; 2],
+    pub forward_matrix: [Option<[[f64; 3]; 3]>; 2],
+}
+
+impl Camera {
+    pub fn colors(&self) -> Colors {
+        Colors { illuminant: self.illuminant, color_matrix: self.color_matrix.map(|m| Some(m.0)), forward_matrix: self.forward_matrix.map(|m| Some(m.0)) }
+    }
+}
+
+impl Colors {
+    /// Whether there is anything to develop with (a matrix that is real numbers).
+    pub fn is_usable(&self) -> bool {
+        let ok = |m: &Option<[[f64; 3]; 3]>| m.is_some_and(|m| m.iter().flatten().all(|v| v.is_finite()) && m.iter().flatten().any(|v| *v != 0.0));
+        self.color_matrix.iter().chain(&self.forward_matrix).any(ok)
+    }
+}
+
+/// The colours a photo's saved camera choice stands for: its own saved data (a camera made from a
+/// DNG file) or else the table camera of that name. None: automatic.
+pub fn resolve(profile: Option<&str>, colors: Option<&str>) -> Option<Colors> {
+    colors.and_then(|j| serde_json::from_str::<Colors>(j).ok()).filter(Colors::is_usable).or_else(|| profile.and_then(by_label).map(Camera::colors))
+}
+
 /// The name shown for a camera: brand and model, as `by_label` takes it back.
 pub fn label(c: &Camera) -> String {
     format!("{} {}", c.make, c.model)

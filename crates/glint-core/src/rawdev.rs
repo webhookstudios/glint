@@ -38,13 +38,32 @@ pub fn develop_for(path: &Path, want_edge: u32) -> Option<DynamicImage> {
     develop_with(path, want_edge, None)
 }
 
-/// Like `develop_for`, using the camera the user picked (a `camera::label`) for colour, when any.
-pub fn develop_with(path: &Path, want_edge: u32, profile: Option<&str>) -> Option<DynamicImage> {
+/// Like `develop_for`, using other colour data (a camera the user picked) when given.
+pub fn develop_with(path: &Path, want_edge: u32, chosen: Option<&camera::Colors>) -> Option<DynamicImage> {
     let bytes = std::fs::read(path).ok()?;
     let raw = craft_raw::decode(&bytes).ok()?;
     drop(bytes);
-    let chosen = profile.and_then(camera::by_label);
     develop_image_with(&raw, want_edge, chosen).map(DynamicImage::ImageRgba8)
+}
+
+/// The colour data a RAW or DNG file carries, with a name for it (its camera, else the file name).
+/// None when the file holds no colour matrices.
+pub fn colors_in_file(path: &Path) -> Option<(String, camera::Colors)> {
+    let bytes = std::fs::read(path).ok()?;
+    let raw = craft_raw::decode(&bytes).ok()?;
+    let c = &raw.color;
+    let found = camera::Colors { illuminant: c.illuminant, color_matrix: c.color_matrix, forward_matrix: c.forward_matrix };
+    if !found.is_usable() {
+        return None;
+    }
+    let model = raw.camera.model.clone().filter(|m| !m.trim().is_empty());
+    let name = match (raw.camera.make.as_deref().map(str::trim).filter(|m| !m.is_empty()), model) {
+        (Some(make), Some(m)) if m.to_lowercase().starts_with(&make.to_lowercase()) => m.trim().to_string(),
+        (Some(make), Some(m)) => format!("{make} {}", m.trim()),
+        (None, Some(m)) => m.trim().to_string(),
+        _ => path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Camera".into()),
+    };
+    Some((name, found))
 }
 
 pub fn develop_image(raw: &RawImage, want_edge: u32) -> Option<RgbaImage> {
@@ -52,7 +71,7 @@ pub fn develop_image(raw: &RawImage, want_edge: u32) -> Option<RgbaImage> {
 }
 
 /// Like `develop_image`, with a camera chosen by the user instead of the one the file names.
-pub fn develop_image_with(raw: &RawImage, want_edge: u32, chosen: Option<&camera::Camera>) -> Option<RgbaImage> {
+pub fn develop_image_with(raw: &RawImage, want_edge: u32, chosen: Option<&camera::Colors>) -> Option<RgbaImage> {
     let (cw, ch) = raw.info().developed_size();
     let long = cw.max(ch) as u32;
     let t = transform_with(raw, chosen);
@@ -174,13 +193,13 @@ fn mat(m: &camera::Mat3) -> M3 {
 }
 
 /// The colour data to use: the file's own if it has any, else the table row for its camera.
-fn color_data(raw: &RawImage, chosen: Option<&camera::Camera>) -> Option<(ColorData, bool)> {
+fn color_data(raw: &RawImage, chosen: Option<&camera::Colors>) -> Option<(ColorData, bool)> {
     let c = &raw.color;
     if let Some(row) = chosen {
         let mut c = c.clone();
         c.illuminant = row.illuminant;
-        c.color_matrix = row.color_matrix.map(|m| Some(mat(&m)));
-        c.forward_matrix = row.forward_matrix.map(|m| Some(mat(&m)));
+        c.color_matrix = row.color_matrix;
+        c.forward_matrix = row.forward_matrix;
         return Some((c, true));
     }
     let own = c.color_matrix.iter().any(Option::is_some) || c.forward_matrix.iter().any(Option::is_some);
@@ -201,7 +220,7 @@ pub fn transform(raw: &RawImage) -> Transform {
 }
 
 /// The colour transform, using `chosen` camera's colour data when given.
-pub fn transform_with(raw: &RawImage, chosen: Option<&camera::Camera>) -> Transform {
+pub fn transform_with(raw: &RawImage, chosen: Option<&camera::Colors>) -> Transform {
     // The scene white as the camera saw it, as "neutral" (what a grey object reads in camera RGB).
     let neutral: [f64; 3] = match (raw.color.as_shot_neutral, raw.wb_multipliers) {
         (Some(n), _) if n.iter().all(|v| *v > 0.0 && v.is_finite()) => n,
@@ -678,5 +697,107 @@ mod tests {
         let (a, b) = (img.get_pixel(21, 0).0, img.get_pixel(22, 0).0);
         assert!(a != b, "highlights collapsed to one value: {a:?} {b:?}");
         assert!(a[0] > a[2] && b[0] > b[2], "warm highlights turned grey: {a:?} {b:?}");
+    }
+
+    /// A tiny uncompressed DNG with one colour matrix, built by hand.
+    fn tiny_dng(matrix: [f64; 9]) -> Vec<u8> {
+        let mut entries: Vec<(u16, u16, u32, Vec<u8>)> = Vec::new();
+        let short = |v: u16| v.to_le_bytes().to_vec();
+        let long = |v: u32| v.to_le_bytes().to_vec();
+        let ascii = |t: &str| {
+            let mut b = t.as_bytes().to_vec();
+            b.push(0);
+            b
+        };
+        let (w, h) = (16u32, 16u32);
+        let nentries = 20u32;
+        let ifd_len = 2 + nentries * 12 + 4;
+        let mut data: Vec<u8> = Vec::new();
+        // Where out-of-line data will start, and a helper that places it and returns its offset.
+        let base = 8 + ifd_len;
+        let mut place = |bytes: &[u8], data: &mut Vec<u8>| -> Vec<u8> {
+            let off = base + data.len() as u32;
+            data.extend_from_slice(bytes);
+            if data.len() % 2 == 1 {
+                data.push(0);
+            }
+            off.to_le_bytes().to_vec()
+        };
+        let pixels: Vec<u8> = (0..w * h).flat_map(|i| (20000u16 + (i % 7) as u16 * 100).to_le_bytes()).collect();
+        let mut srat = Vec::new();
+        for v in matrix {
+            srat.extend_from_slice(&((v * 10000.0).round() as i32).to_le_bytes());
+            srat.extend_from_slice(&10000i32.to_le_bytes());
+        }
+        let mut rat = Vec::new();
+        for v in [0.5f64, 1.0, 0.6] {
+            rat.extend_from_slice(&((v * 10000.0).round() as u32).to_le_bytes());
+            rat.extend_from_slice(&10000u32.to_le_bytes());
+        }
+        let make = ascii("Testmake");
+        let model = ascii("Tiny T1");
+        let pix_off = place(&pixels, &mut data);
+        let make_off = place(&make, &mut data);
+        let model_off = place(&model, &mut data);
+        let ucm_off = place(&model, &mut data);
+        let mat_off = place(&srat, &mut data);
+        let neu_off = place(&rat, &mut data);
+        entries.push((254, 4, 1, long(0)));
+        entries.push((256, 3, 1, short(w as u16).into_iter().chain([0, 0]).collect()));
+        entries.push((257, 3, 1, short(h as u16).into_iter().chain([0, 0]).collect()));
+        entries.push((258, 3, 1, short(16).into_iter().chain([0, 0]).collect()));
+        entries.push((259, 3, 1, short(1).into_iter().chain([0, 0]).collect()));
+        entries.push((262, 3, 1, short(32803).into_iter().chain([0, 0]).collect()));
+        entries.push((271, 2, make.len() as u32, make_off));
+        entries.push((272, 2, model.len() as u32, model_off));
+        entries.push((273, 4, 1, pix_off));
+        entries.push((277, 3, 1, short(1).into_iter().chain([0, 0]).collect()));
+        entries.push((278, 3, 1, short(h as u16).into_iter().chain([0, 0]).collect()));
+        entries.push((279, 4, 1, long(pixels.len() as u32)));
+        entries.push((33421, 3, 2, [2u16.to_le_bytes(), 2u16.to_le_bytes()].concat()));
+        entries.push((33422, 1, 4, vec![0, 1, 1, 2]));
+        entries.push((50706, 1, 4, vec![1, 4, 0, 0]));
+        entries.push((50708, 2, model.len() as u32, ucm_off));
+        entries.push((50717, 4, 1, long(65535)));
+        entries.push((50721, 10, 9, mat_off));
+        entries.push((50728, 5, 3, neu_off));
+        entries.push((50778, 3, 1, short(21).into_iter().chain([0, 0]).collect()));
+        assert_eq!(entries.len() as u32, nentries);
+        entries.sort_by_key(|e| e.0);
+        let mut out = b"II*\0".to_vec();
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&(nentries as u16).to_le_bytes());
+        for (tag, ty, count, val) in &entries {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&ty.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            let mut v = val.clone();
+            v.resize(4, 0);
+            out.extend_from_slice(&v);
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    #[test]
+    fn colors_are_read_from_a_dng_and_used_to_develop_another_file() {
+        let dir = std::env::temp_dir().join(format!("glint-test-{}-dng", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let id = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let warm = [1.6, -0.3, -0.1, -0.4, 1.5, 0.1, -0.1, 0.0, 0.7];
+        let (a, b) = (dir.join("a.dng"), dir.join("b.dng"));
+        std::fs::write(&a, tiny_dng(id)).unwrap();
+        std::fs::write(&b, tiny_dng(warm)).unwrap();
+        let (name, colors) = colors_in_file(&a).expect("the colors are found");
+        assert!(name.contains("Tiny T1"), "{name}");
+        assert_eq!(colors.illuminant[0], 21);
+        assert!((colors.color_matrix[0].unwrap()[0][0] - 1.0).abs() < 1e-3);
+        let (_, warm_colors) = colors_in_file(&b).unwrap();
+        // Developing the identity file with the other file's colors changes the picture.
+        let plain = develop_with(&a, u32::MAX, None).unwrap().to_rgb8();
+        let with = develop_with(&a, u32::MAX, Some(&warm_colors)).unwrap().to_rgb8();
+        assert_ne!(plain.get_pixel(8, 8), with.get_pixel(8, 8), "the chosen colors are used");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

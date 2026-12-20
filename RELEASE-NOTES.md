@@ -1,4 +1,13 @@
-# Glint 0.37.1
+# Glint 0.38.0
+
+- **Add a camera from a DNG file.** In Develop, a RAW photo's **Camera colors** menu now has **Add
+  colors from a DNG file…**. Pick a DNG made from your camera's RAW files (any free DNG converter
+  will do) and Glint reads the camera's color data from it, so bodies that are not in Glint's table
+  (Olympus, Pentax, Leica and others) get proper colors. The camera is saved under **Your cameras**
+  for your other photos, and a small x there forgets it. Nothing is sent anywhere or added to
+  Glint; it is your own file's data.
+
+## Glint 0.37.1
 
 - **Pick the camera whose colors a RAW photo uses.** Open a RAW photo in Develop and the Light tab
   starts with **Camera colors**. It says **Automatic** with the camera Glint matched from the file;

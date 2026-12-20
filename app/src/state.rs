@@ -98,7 +98,11 @@ pub enum Action {
     SetPeopleMin(u32),
     SetAutoFaces(bool),
     /// Develop the open RAW photo with this camera's colour (None: automatic).
-    SetCameraProfile(Option<String>),
+    /// The camera's name, and for a camera made from a DNG file its saved colors (JSON).
+    SetCameraProfile(Option<(String, Option<String>)>),
+    /// Choose a DNG file and make a camera from its colors.
+    AddCameraFromDng,
+    ForgetCustomCamera(String),
     /// Add the ticked faces to this person; the unticked ones are not them.
     AnswerSuggestions(i64),
     /// None of these faces is this person.
@@ -127,6 +131,7 @@ pub enum Pick {
     ImportFiles,
     ExportDir,
     Profile,
+    Dng,
     Watch,
     Locate,
 }
@@ -262,6 +267,8 @@ pub struct Studio {
     pub show_single_faces: bool,
     pub show_hidden_faces: bool,
     /// New faces that might be someone you named, waiting for a yes, and the ones unticked.
+    /// Cameras made from DNG files: name and saved colors.
+    pub custom_cameras: Vec<(String, String)>,
     pub suggestions: Vec<glint_core::faces::Suggestion>,
     pub suggest_off: HashSet<i64>,
     pub face_tex: HashMap<i64, egui::TextureHandle>,
@@ -353,6 +360,7 @@ impl Studio {
             face_pending: 0,
             show_single_faces: false,
             show_hidden_faces: false,
+            custom_cameras: Vec::new(),
             suggestions: Vec::new(),
             suggest_off: HashSet::new(),
             face_tex: HashMap::new(),
@@ -514,6 +522,7 @@ impl Studio {
         self.face_pending = pending;
         self.faces_ever = faces > 0;
         self.suggestions = self.catalog.suggestions();
+        self.custom_cameras = self.catalog.custom_cameras();
         let waiting: HashSet<i64> = self.suggestions.iter().flat_map(|s| s.faces.iter().map(|f| f.face)).collect();
         self.suggest_off.retain(|id| waiting.contains(id));
         self.face_tex.retain(|id, _| waiting.contains(id));
@@ -671,6 +680,7 @@ impl Studio {
                 Pick::ExportDir => d.set_title("Save exported photos to").pick_folder().into_iter().collect(),
                 Pick::Watch => d.set_title("Watch a folder for new photos").pick_folder().into_iter().collect(),
                 Pick::Locate => d.set_title("Where is this photo now?").add_filter("Photos", &glint_core::PICTURE_EXTS.iter().chain(glint_core::RAW_EXTS).copied().collect::<Vec<_>>()).pick_file().into_iter().collect(),
+                Pick::Dng => d.set_title("Choose a DNG file from your camera").add_filter("DNG files", &["dng"]).pick_file().into_iter().collect(),
                 Pick::Profile => d.set_title("Choose a color profile").add_filter("Color profiles", &["icc", "icm"]).pick_file().into_iter().collect(),
             };
             let _ = tx.send(got);
@@ -708,6 +718,20 @@ impl Studio {
             Pick::Watch => {
                 if let Some(f) = got.into_iter().next() {
                     self.apply_action(ctx, Action::WatchFolder(f.to_string_lossy().into()));
+                }
+            }
+            Pick::Dng => {
+                if let Some(f) = got.into_iter().next() {
+                    match glint_core::rawdev::colors_in_file(&f) {
+                        Some((name, colors)) => {
+                            let name = format!("Custom: {name}");
+                            let json = serde_json::to_string(&colors).unwrap_or_default();
+                            self.catalog.save_custom_camera(&name, &json);
+                            self.custom_cameras = self.catalog.custom_cameras();
+                            self.apply_action(ctx, Action::SetCameraProfile(Some((name, Some(json)))));
+                        }
+                        None => self.say("That file has no camera color data. Use a DNG made from your camera's RAW files"),
+                    }
                 }
             }
             Pick::Profile => {
@@ -1364,6 +1388,11 @@ impl Studio {
                     self.start_export(ctx, ids, sheet);
                 }
             }
+            Action::AddCameraFromDng => self.pick(ctx, Pick::Dng),
+            Action::ForgetCustomCamera(name) => {
+                self.catalog.delete_custom_camera(&name);
+                self.custom_cameras = self.catalog.custom_cameras();
+            }
             Action::ChooseProfile => self.pick(ctx, Pick::Profile),
             Action::PickWatch => self.pick(ctx, Pick::Watch),
             Action::GetModel(i) => {
@@ -1478,11 +1507,15 @@ impl Studio {
                 self.catalog.not_this_person(photo, person);
                 self.refresh();
             }
-            Action::SetCameraProfile(choice) => {
+            Action::SetCameraProfile(pick) => {
+                let (choice, colors) = match pick {
+                    Some((c, j)) => (Some(c), j),
+                    None => (None, None),
+                };
                 let Some(id) = self.dev.as_ref().map(|d| d.id) else { return };
                 let Some(path) = self.photo(id).map(|p| p.path.clone()) else { return };
                 self.save_dev(true);
-                self.catalog.set_camera_profile(&path, choice.as_deref());
+                self.catalog.set_camera_profile(&path, choice.as_deref(), colors.as_deref());
                 // Everything that shows this file draws again with the new colour.
                 let ids = self.catalog.ids_at_path(&path);
                 for i in &ids {
