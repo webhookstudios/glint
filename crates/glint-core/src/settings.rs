@@ -66,6 +66,8 @@ pub struct Settings {
     pub people_sort: String,
     /// Unnamed groups with fewer photos than this are left out of the People list.
     pub people_min: u32,
+    /// Look for faces in newly added photos without being asked (once faces have been scanned).
+    pub auto_faces: bool,
     pub assistant_open: bool,
     /// "claude" or a preset id from the assistant.
     pub assistant_provider: String,
@@ -95,6 +97,7 @@ impl Default for Settings {
             watched: Vec::new(),
             people_sort: "photos".into(),
             people_min: 2,
+            auto_faces: true,
             assistant_open: false,
             assistant_provider: "claude".into(),
             assistant_model: String::new(),

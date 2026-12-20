@@ -307,6 +307,9 @@ pub fn builtin_presets() -> Vec<Preset> {
         Preset { name: "Soft matte", edit: || Edit { contrast: -18.0, blacks: 38.0, highlights: -12.0, saturation: -10.0, temp: 6.0, ..Default::default() } },
         Preset { name: "Warm glow", edit: || Edit { temp: 28.0, tint: 6.0, exposure: 0.15, highlights: -25.0, shadows: 20.0, vibrance: 20.0, vignette: -18.0, ..Default::default() } },
         Preset { name: "Cool fade", edit: || Edit { temp: -24.0, tint: -4.0, contrast: -10.0, blacks: 25.0, saturation: -14.0, ..Default::default() } },
+        Preset { name: "Golden hour", edit: || Edit { temp: 20.0, exposure: 0.1, highlights: -30.0, shadows: 18.0, vibrance: 25.0, grade: [[210.0, 10.0, 0.0], [0.0, 0.0, 0.0], [40.0, 28.0, 0.0]], vignette: -14.0, ..Default::default() } },
+        Preset { name: "Airy", edit: || Edit { exposure: 0.35, contrast: -12.0, shadows: 35.0, whites: 15.0, blacks: 18.0, vibrance: 12.0, saturation: -6.0, ..Default::default() } },
+        Preset { name: "Film", edit: || Edit { contrast: 12.0, blacks: 20.0, highlights: -15.0, saturation: -8.0, grade: [[200.0, 14.0, 0.0], [0.0, 0.0, 0.0], [45.0, 16.0, 0.0]], vignette: -12.0, ..Default::default() } },
         Preset { name: "Black & white", edit: || Edit { bw: true, contrast: 22.0, highlights: -15.0, shadows: 12.0, sharpen: 20.0, ..Default::default() } },
         Preset { name: "Deep mono", edit: || Edit { bw: true, contrast: 45.0, blacks: -25.0, whites: 15.0, vignette: -30.0, ..Default::default() } },
     ]

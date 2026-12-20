@@ -96,6 +96,11 @@ pub enum Action {
     ForgetFaces,
     SetPeopleSort(String),
     SetPeopleMin(u32),
+    SetAutoFaces(bool),
+    /// Add the ticked faces to this person; the unticked ones are not them.
+    AnswerSuggestions(i64),
+    /// None of these faces is this person.
+    RejectSuggestions(i64),
     RemoveModel(usize),
     CancelModel,
     /// Look in this folder for new photos from now on (and bring in what is there).
@@ -254,6 +259,14 @@ pub struct Studio {
     pub face_pending: i64,
     pub show_single_faces: bool,
     pub show_hidden_faces: bool,
+    /// New faces that might be someone you named, waiting for a yes, and the ones unticked.
+    pub suggestions: Vec<glint_core::faces::Suggestion>,
+    pub suggest_off: HashSet<i64>,
+    pub face_tex: HashMap<i64, egui::TextureHandle>,
+    /// Faces have been scanned before, so new photos are scanned on their own.
+    pub faces_ever: bool,
+    /// Do not start a scan on its own (the user stopped one, or it failed) until new photos arrive.
+    pub face_auto_hold: bool,
     /// Groups ticked with Ctrl+click, to join.
     pub people_pick: HashSet<i64>,
     pub rename_person: Option<(i64, String)>,
@@ -338,6 +351,11 @@ impl Studio {
             face_pending: 0,
             show_single_faces: false,
             show_hidden_faces: false,
+            suggestions: Vec::new(),
+            suggest_off: HashSet::new(),
+            face_tex: HashMap::new(),
+            faces_ever: false,
+            face_auto_hold: false,
             people_pick: HashSet::new(),
             rename_person: None,
             confirm_forget_faces: false,
@@ -490,7 +508,13 @@ impl Studio {
             self.photos.retain(|p| gone.contains(&p.id));
         }
         self.people = self.catalog.people();
-        self.face_pending = self.catalog.face_counts().0;
+        let (pending, faces) = self.catalog.face_counts();
+        self.face_pending = pending;
+        self.faces_ever = faces > 0;
+        self.suggestions = self.catalog.suggestions();
+        let waiting: HashSet<i64> = self.suggestions.iter().flat_map(|s| s.faces.iter().map(|f| f.face)).collect();
+        self.suggest_off.retain(|id| waiting.contains(id));
+        self.face_tex.retain(|id, _| waiting.contains(id));
         let live: HashSet<i64> = self.people.iter().map(|p| p.id).collect();
         self.avatars.retain(|id, _| live.contains(id));
         self.people_pick.retain(|id| live.contains(id));
@@ -759,9 +783,52 @@ impl Studio {
         match r {
             Ok(p) => {
                 let n = self.catalog.people().iter().filter(|p| !p.hidden && p.photos > 1).count();
-                self.say(if p.total == 0 { "No new photos to look at".to_string() } else { format!("Looked at {} and found {}. {} to look through", plural(p.done, "photo", "photos"), plural(p.faces, "face", "faces"), plural(n, "group", "groups")) });
+                self.say(if p.total == 0 { "No new photos to look at".to_string() } else { {
+                    let maybe: usize = self.catalog.suggestions().iter().map(|s| s.faces.len()).sum();
+                    let more = if maybe > 0 { format!(" · {} to check for people you named", plural(maybe, "face", "faces")) } else { String::new() };
+                    format!("Looked at {} and found {}. {} to look through{more}", plural(p.done, "photo", "photos"), plural(p.faces, "face", "faces"), plural(n, "group", "groups"))
+                } });
             }
-            Err(e) => self.say(format!("Could not look for faces: {e}")),
+            Err(e) => {
+                self.face_auto_hold = true;
+                self.say(format!("Could not look for faces: {e}"));
+            }
+        }
+        self.refresh();
+    }
+
+    /// The small picture of a suggested face, made into a texture the first time it is needed.
+    pub fn face_texture(&mut self, ctx: &egui::Context, id: i64, jpeg: &[u8]) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.face_tex.get(&id) {
+            return Some(t.clone());
+        }
+        let img = image::load_from_memory(jpeg).ok()?.to_rgba8();
+        let tex = ctx.load_texture(format!("maybe-{id}"), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR);
+        self.face_tex.insert(id, tex.clone());
+        Some(tex)
+    }
+
+    /// Once faces have been scanned, photos added later are scanned on their own in the background.
+    pub fn auto_scan_faces(&mut self) {
+        if self.settings.auto_faces && self.faces_ever && self.face_pending > 0 && !self.face_auto_hold && self.face_job.is_none() && self.import.is_none() && glint_core::faces::ready() {
+            self.actions.push(Action::ScanFaces);
+        }
+    }
+
+    /// Settles one person's suggested faces: ticked ones join them, the rest are not them.
+    fn answer_suggestions(&mut self, person: i64, reject_all: bool) {
+        if let Some(s) = self.suggestions.iter().find(|s| s.person == person) {
+            let (mut yes, mut no) = (Vec::new(), Vec::new());
+            for f in &s.faces {
+                if reject_all || self.suggest_off.contains(&f.face) {
+                    no.push(f.face);
+                } else {
+                    yes.push(f.face);
+                }
+            }
+            let name = s.name.clone();
+            self.catalog.answer_suggestions(person, &yes, &no);
+            self.say(if yes.is_empty() { "Left them out".to_string() } else { format!("Added {} to {name}", plural(yes.len(), "face", "faces")) });
         }
         self.refresh();
     }
@@ -931,6 +998,7 @@ impl Studio {
                     }
                     self.say(text);
                     if s.added > 0 {
+                        self.face_auto_hold = false;
                         self.filter.scope = Scope::LastImport;
                         self.filter.text.clear();
                     }
@@ -1365,6 +1433,7 @@ impl Studio {
                 if let Some(j) = &self.face_job {
                     j.cancel.store(true, Ordering::Relaxed);
                 }
+                self.face_auto_hold = true;
             }
             Action::RenamePerson(id, name) => {
                 self.catalog.rename_person(id, &name);
@@ -1407,6 +1476,13 @@ impl Studio {
                 self.catalog.not_this_person(photo, person);
                 self.refresh();
             }
+            Action::SetAutoFaces(on) => {
+                self.settings.auto_faces = on;
+                self.settings.save(&self.paths.config);
+                self.face_auto_hold = false;
+            }
+            Action::AnswerSuggestions(person) => self.answer_suggestions(person, false),
+            Action::RejectSuggestions(person) => self.answer_suggestions(person, true),
             Action::SetPeopleMin(n) => {
                 self.settings.people_min = n;
                 self.settings.save(&self.paths.config);

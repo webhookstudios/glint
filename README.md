@@ -8,7 +8,7 @@ color labels, albums and every edit, in a small catalog file. Edits are settings
 so you can always go back. By default the first change to a photo goes onto a virtual copy, so the
 original entry stays as it was (turn off with **Edit a copy** in the main menu).
 
-## What works today (0.35)
+## What works today (0.37)
 
 ### Library
 
@@ -44,7 +44,7 @@ original entry stays as it was (turn off with **Edit a copy** in the main menu).
   clarity, sharpening, noise reduction, remove halos, vignette, and a live histogram
 - **Crop:** shape presets, straighten, turn and mirror, **perspective** (with auto straighten) and
   **lens fixes** (distortion and color fringing)
-- **Local edits** (M): brush, linear, radial, sky, subject, brightness-range and color-range masks (Subject and Sky can use small downloadable models for much better results),
+- **Local edits** (M): brush, linear, radial, subject, brightness-range and color-range masks (Subject can use a small downloadable model for much better results),
   each with its own tone and color sliders; invert, show the mask. **Spot removal** heals or clones
   round patches, with a movable source.
 - **Soft proofing** (Y): see the picture through sRGB, Display P3, Adobe RGB, or a printer's .icc profile, with the colors it can't show marked in grey
@@ -70,14 +70,14 @@ original entry stays as it was (turn off with **Edit a copy** in the main menu).
 ### Assistant (Ctrl+J)
 
 Ask in plain words to pick the best photo of a series, rate or label a selection, build an album,
-or edit a picture ("a deeper blue sky", "brighten the subject"). It proposes changes and nothing
+or edit a picture ("brighten the subject", "lift the shadows"). It proposes changes and nothing
 happens until you press Apply. Works with Claude, ChatGPT, Gemini, Kimi, any chat-completions
 address, or a local model through Ollama, where nothing leaves your computer. API keys are kept in
 a private file on this computer.
 
 ### Not yet
 
-Subject and Sky masks guess more when the optional models are not downloaded, so check Show
+The Subject mask guesses more when the optional model is not downloaded, so check Show
 mask. See [DEV-PLAN.md](DEV-PLAN.md), and [RELEASE-NOTES.md](RELEASE-NOTES.md) for every version.
 
 ## Build

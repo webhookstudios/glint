@@ -205,6 +205,41 @@ pub struct NewFace {
     pub crop: Vec<u8>,
 }
 
+/// A face that might be a named person, waiting for the user to say yes or no.
+#[derive(Clone, Debug)]
+pub struct Maybe {
+    pub face: i64,
+    pub photo: i64,
+    pub crop: Vec<u8>,
+}
+
+/// New faces that might be one named person.
+#[derive(Clone, Debug)]
+pub struct Suggestion {
+    pub person: i64,
+    pub name: String,
+    pub faces: Vec<Maybe>,
+}
+
+/// A new face is offered to a named person (instead of joining them silently) when it fits them
+/// at least this well and no other group fits clearly better.
+pub const MAYBE: f32 = 0.50;
+
+/// Where a new face goes: `(group, suggested person)`. A face that fits a named person (even only
+/// a little) is held back as a suggestion, so nobody is added to a named person without a yes.
+pub fn place(groups: &[Group], named: &std::collections::HashSet<i64>, face: &[f32]) -> (Option<i64>, Option<i64>) {
+    let fits: Vec<(i64, f32)> = groups.iter().map(|g| (g.id, fit(&g.faces, face))).collect();
+    let best_named = fits.iter().filter(|(id, _)| named.contains(id)).max_by(|a, b| a.1.total_cmp(&b.1)).copied();
+    let best_any_unnamed = fits.iter().filter(|(id, s)| !named.contains(id) && *s >= JOIN).max_by(|a, b| a.1.total_cmp(&b.1)).copied();
+    if let Some((id, s)) = best_named
+        && s >= MAYBE
+        && best_any_unnamed.is_none_or(|(_, u)| s + 0.05 >= u)
+    {
+        return (None, Some(id));
+    }
+    (best_any_unnamed.map(|(id, _)| id), None)
+}
+
 /// A group of faces that look like one person.
 #[derive(Clone, Debug)]
 pub struct Person {
@@ -247,10 +282,14 @@ impl Catalog {
     /// Stores what was found in a photo (possibly nothing) and notes the photo as looked at.
     /// `people` gives each face's person.
     pub fn add_faces(&self, photo_id: i64, faces: &[NewFace], people: &[Option<i64>]) {
-        for (f, person) in faces.iter().zip(people) {
+        self.add_faces_with(photo_id, faces, people, &vec![None; faces.len()]);
+    }
+    /// Like `add_faces`, and `suggests` holds the named person a face might be (still unconfirmed).
+    pub fn add_faces_with(&self, photo_id: i64, faces: &[NewFace], people: &[Option<i64>], suggests: &[Option<i64>]) {
+        for ((f, person), suggest) in faces.iter().zip(people).zip(suggests) {
             let _ = self.conn().execute(
-                "INSERT INTO faces(photo_id,x,y,w,h,score,emb,crop,person_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![photo_id, f.x, f.y, f.w, f.h, f.score, pack(&f.emb), f.crop, person],
+                "INSERT INTO faces(photo_id,x,y,w,h,score,emb,crop,person_id,suggest_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![photo_id, f.x, f.y, f.w, f.h, f.score, pack(&f.emb), f.crop, person, suggest],
             );
         }
         let _ = self.conn().execute("INSERT OR IGNORE INTO face_scans(photo_id) VALUES(?1)", [photo_id]);
@@ -280,10 +319,67 @@ impl Catalog {
 
     /// Joins one person's faces onto another's. A name already on the target is kept; otherwise
     /// the name carries over.
+    /// Faces waiting for a yes or no, grouped by the named person they might be (most first).
+    pub fn suggestions(&self) -> Vec<Suggestion> {
+        let Ok(mut st) = self.conn().prepare(
+            "SELECT f.suggest_id, p.name, f.id, f.photo_id, f.crop FROM faces f JOIN people p ON p.id=f.suggest_id
+             WHERE f.person_id IS NULL AND p.name<>'' AND p.hidden=0 ORDER BY f.suggest_id, f.score*f.w DESC",
+        ) else {
+            return Vec::new();
+        };
+        let rows: Vec<(i64, String, Maybe)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, Maybe { face: r.get(2)?, photo: r.get(3)?, crop: r.get(4)? })))
+            .map(|r| r.filter_map(Result::ok).collect())
+            .unwrap_or_default();
+        let mut out: Vec<Suggestion> = Vec::new();
+        for (person, name, m) in rows {
+            match out.last_mut() {
+                Some(s) if s.person == person => s.faces.push(m),
+                _ => out.push(Suggestion { person, name, faces: vec![m] }),
+            }
+        }
+        out.sort_by(|a, b| b.faces.len().cmp(&a.faces.len()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        out
+    }
+    /// The user's answer for one person's suggestions: `yes` faces join them. `no` faces are not
+    /// them, so each goes to the group it fits best, or starts a new one.
+    pub fn answer_suggestions(&self, person: i64, yes: &[i64], no: &[i64]) {
+        for id in yes {
+            let _ = self.conn().execute("UPDATE faces SET person_id=?1, suggest_id=NULL WHERE id=?2 AND person_id IS NULL", params![person, id]);
+        }
+        if no.is_empty() {
+            return;
+        }
+        let known = self.face_numbers();
+        let mut groups: Vec<(i64, Vec<Vec<f32>>)> = Vec::new();
+        for (pid, e) in known {
+            if pid == person {
+                continue;
+            }
+            match groups.iter_mut().find(|(id, _)| *id == pid) {
+                Some((_, v)) => v.push(e),
+                None => groups.push((pid, vec![e])),
+            }
+        }
+        for id in no {
+            let emb: Option<Vec<f32>> = self.conn().query_row("SELECT emb FROM faces WHERE id=?1", [id], |r| r.get::<_, Vec<u8>>(0)).ok().map(|b| unpack(&b));
+            let Some(emb) = emb else { continue };
+            let list: Vec<Group> = groups.iter().map(|(gid, v)| Group { id: *gid, faces: v.iter().map(|e| e.as_slice()).collect() }).collect();
+            let target = best_group(&list, &emb).or_else(|| self.new_person());
+            if let Some(t) = target {
+                let _ = self.conn().execute("UPDATE faces SET person_id=?1, suggest_id=NULL, manual=1 WHERE id=?2", params![t, id]);
+                match groups.iter_mut().find(|(gid, _)| *gid == t) {
+                    Some((_, v)) => v.push(emb),
+                    None => groups.push((t, vec![emb])),
+                }
+            }
+        }
+    }
     pub fn merge_people(&self, from: i64, into: i64) {
         if from == into {
             return;
         }
+        let _ = self.conn().execute("UPDATE faces SET suggest_id=?2 WHERE suggest_id=?1", params![from, into]);
         let _ = self.conn().execute("UPDATE people SET name=(SELECT name FROM people WHERE id=?1) WHERE id=?2 AND name=''", params![from, into]);
         let _ = self.conn().execute("UPDATE faces SET person_id=?2 WHERE person_id=?1", params![from, into]);
         let _ = self.conn().execute("DELETE FROM people WHERE id=?1", [from]);
@@ -347,6 +443,7 @@ pub fn scan(catalog_file: &Path, cancel: &AtomicBool, on: impl Fn(ScanProgress))
             None => known.push((pid, vec![e])),
         }
     }
+    let named: std::collections::HashSet<i64> = cat.people().into_iter().filter(|p| !p.name.is_empty()).map(|p| p.id).collect();
     for chunk in todo.chunks(8) {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -355,9 +452,17 @@ pub fn scan(catalog_file: &Path, cancel: &AtomicBool, on: impl Fn(ScanProgress))
         cat.begin().map_err(|e| e.to_string())?;
         for (photo_id, faces) in found {
             let mut people = Vec::with_capacity(faces.len());
+            let mut suggests = Vec::with_capacity(faces.len());
             for f in &faces {
                 let groups: Vec<Group> = known.iter().map(|(id, v)| Group { id: *id, faces: v.iter().map(|e| e.as_slice()).collect() }).collect();
-                let pid = match best_group(&groups, &f.emb) {
+                let (joined, suggested) = place(&groups, &named, &f.emb);
+                suggests.push(suggested);
+                if suggested.is_some() {
+                    // Held back until the user confirms; it joins no group meanwhile.
+                    people.push(None);
+                    continue;
+                }
+                let pid = match joined {
                     Some(id) => Some(id),
                     None => cat.new_person().inspect(|id| known.push((*id, Vec::new()))),
                 };
@@ -368,7 +473,7 @@ pub fn scan(catalog_file: &Path, cancel: &AtomicBool, on: impl Fn(ScanProgress))
                 }
                 people.push(pid);
             }
-            cat.add_faces(photo_id, &faces, &people);
+            cat.add_faces_with(photo_id, &faces, &people, &suggests);
             prog.faces += faces.len();
         }
         cat.commit().map_err(|e| e.to_string())?;
@@ -474,5 +579,40 @@ mod tests {
         let e = embed(&RgbaImage::from_pixel(112, 112, image::Rgba([90, 80, 70, 255]))).unwrap();
         assert_eq!(e.len(), EMBED);
         assert!((similarity(&e, &e) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn faces_that_might_be_a_named_person_wait_for_a_yes_and_the_rest_go_elsewhere() {
+        use std::collections::HashSet;
+        let a = unit(&[1.0, 0.1, 0.0]);
+        let b = unit(&[0.0, 1.0, 0.3]);
+        let groups = [Group { id: 1, faces: vec![&a] }, Group { id: 2, faces: vec![&b] }];
+        let named: HashSet<i64> = [1].into();
+        // Looks like the named person: held back, not added.
+        assert_eq!(place(&groups, &named, &unit(&[0.9, 0.2, 0.0])), (None, Some(1)));
+        // Looks like the unnamed group: joins it as before.
+        assert_eq!(place(&groups, &named, &unit(&[0.0, 0.9, 0.35])), (Some(2), None));
+        // Nobody: new person.
+        assert_eq!(place(&groups, &named, &unit(&[0.0, 0.0, 1.0])), (None, None));
+
+        let c = Catalog::open_memory().unwrap();
+        let mk = |n: &str| Photo { path: format!("/x/{n}.jpg"), folder: "/x".into(), name: format!("{n}.jpg"), ext: "jpg".into(), ..Default::default() };
+        let ids: Vec<i64> = ["a", "b", "c"].iter().map(|n| c.insert(&mk(n)).unwrap().unwrap()).collect();
+        let (ann, other) = (c.new_person().unwrap(), c.new_person().unwrap());
+        c.rename_person(ann, "Ann");
+        let face = |emb: &[f32]| NewFace { x: 0.1, y: 0.1, w: 0.3, h: 0.3, score: 0.9, emb: emb.to_vec(), crop: vec![9] };
+        c.add_faces(ids[0], &[face(&a)], &[Some(ann)]);
+        c.add_faces(ids[1], &[face(&b)], &[Some(other)]);
+        // Two new faces held back for Ann: one really is her, one looks like the other group.
+        c.add_faces_with(ids[2], &[face(&unit(&[0.9, 0.2, 0.0])), face(&unit(&[0.0, 0.9, 0.35]))], &[None, None], &[Some(ann), Some(ann)]);
+        let s = c.suggestions();
+        assert_eq!((s.len(), s[0].person, s[0].faces.len(), s[0].name.as_str()), (1, ann, 2, "Ann"));
+        assert_eq!(c.people().iter().find(|p| p.id == ann).unwrap().photos, 1, "not counted until confirmed");
+        let (yes, no) = (s[0].faces[0].face, s[0].faces[1].face);
+        c.answer_suggestions(ann, &[yes], &[no]);
+        assert!(c.suggestions().is_empty());
+        let people = c.people();
+        assert_eq!(people.iter().find(|p| p.id == ann).unwrap().photos, 2);
+        assert_eq!(people.iter().find(|p| p.id == other).unwrap().photos, 2, "the one that was not Ann went to the group it fits");
     }
 }

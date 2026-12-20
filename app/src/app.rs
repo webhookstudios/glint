@@ -266,6 +266,7 @@ impl eframe::App for GlintApp {
         self.studio.poll_watch(&ctx);
         self.studio.poll_models();
         self.studio.poll_faces();
+        self.studio.auto_scan_faces();
         self.studio.poll_missing(&ctx);
         self.studio.poll_picker(&ctx);
         self.studio.poll_export();

@@ -275,6 +275,11 @@ impl Catalog {
         if !has_stack {
             self.db.execute_batch("ALTER TABLE photos ADD COLUMN stack INTEGER;")?;
         }
+        let has_suggest: bool = self.db.query_row("SELECT COUNT(*) FROM pragma_table_info('faces') WHERE name='suggest_id'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(true);
+        if !has_suggest {
+            // A new face that looks like a named person waits here for the user to confirm.
+            self.db.execute_batch("ALTER TABLE faces ADD COLUMN suggest_id INTEGER;")?;
+        }
         // A file is in the catalog once; its virtual copies share the path.
         self.db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS photos_path ON photos(path) WHERE copy_of IS NULL;")
     }

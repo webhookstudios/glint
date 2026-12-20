@@ -1,4 +1,21 @@
-# Glint 0.36.2
+# Glint 0.37.0
+
+- **New photos are looked at for faces on their own.** After you have run "Look for faces" once,
+  photos you add later are scanned in the background (stop it with Stop; it does not restart until
+  more photos arrive). Turn it off in the People ⋯ menu: **Look for faces in new photos**.
+- **A "Maybe" review for people you named.** Faces in new photos that look like someone you named
+  are not added silently. They show in the sidebar under **Maybe**, one fold per person, with every
+  face already ticked. Untick the wrong ones and press **Add N to Alex**. Unticked faces go to the
+  group they fit best. **None of them** sends them all elsewhere. Only people you named get this;
+  unnamed groups fill as before.
+- **Three more presets:** **Golden hour** (warm light, soft orange highlights), **Airy** (bright,
+  light and open) and **Film** (lifted blacks, muted color, a teal-and-gold tint).
+- **The Sky mask is gone.** The 99 MB sky model (whose training data has research-only terms) is
+  no longer used or offered, and the Assistant no longer proposes sky masks. Sky masks already on
+  your photos keep working, found from the picture's colors. The Subject mask is unchanged apart
+  from no longer using the sky model's people finder.
+
+## Glint 0.36.2
 
 - **Fixed: clicking Themes closed the main menu.** The menu now stays open while you open Themes,
   pick a theme or tick a checkbox. It closes when you choose an action or click outside it.

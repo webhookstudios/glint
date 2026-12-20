@@ -187,7 +187,6 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
                         }
                     }
                     ui.separator();
-                    ui.separator();
                     ui.label(RichText::new("Unnamed groups: show those in at least").small().color(p.muted));
                     for n in [1u32, 2, 3, 5, 10, 20, 50] {
                         let label = if n == 1 { "1 photo (all)".to_string() } else { format!("{n} photos") };
@@ -196,6 +195,10 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
                         }
                     }
                     ui.separator();
+                    let mut auto = s.settings.auto_faces;
+                    if ui.checkbox(&mut auto, "Look for faces in new photos").on_hover_text("After the first scan, photos you add are looked at in the background.").changed() {
+                        s.actions.push(Action::SetAutoFaces(auto));
+                    }
                     ui.checkbox(&mut s.show_hidden_faces, "Show hidden groups");
                     ui.separator();
                     if ui.button("Forget all faces and names…").clicked() {
@@ -219,7 +222,7 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
         } else {
             ui.label(RichText::new("Group your photos by who is in them. Two small models (39 MB) run on this computer; nothing is sent anywhere.").small().color(p.muted));
             if ui.button(format!("{}  Download the face models", icons::DOWNLOAD_SIMPLE)).clicked() {
-                s.actions.push(Action::GetModels(vec![2, 3]));
+                s.actions.push(Action::GetModels(vec![1, 2]));
             }
         }
     } else if s.face_pending > 0 {
@@ -229,6 +232,8 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
     } else if s.people.is_empty() {
         ui.label(RichText::new("No faces found yet.").small().color(p.muted));
     }
+
+    suggestions_section(ui, s);
 
     let scope = s.filter.scope.clone();
     let shown: Vec<glint_core::faces::Person> = s
@@ -335,6 +340,62 @@ fn order_people(list: &mut [glint_core::faces::Person], how: &str) {
     } else {
         list.sort_by(|a, b| b.photos.cmp(&a.photos).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     }
+}
+
+/// New faces that might be someone you named: one fold per person, every face ticked, so you only
+/// untick the wrong ones and press Add.
+fn suggestions_section(ui: &mut Ui, s: &mut Studio) {
+    if s.suggestions.is_empty() {
+        return;
+    }
+    let p = kit::palette(ui.ctx());
+    let list = s.suggestions.clone();
+    let open_first = list.len() == 1;
+    ui.add_space(4.0);
+    ui.label(RichText::new("MAYBE").size(11.0).strong().color(p.muted));
+    for sg in &list {
+        let kept = sg.faces.iter().filter(|f| !s.suggest_off.contains(&f.face)).count();
+        let title = format!("{} · {} new", sg.name, sg.faces.len());
+        egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("maybe", sg.person)).default_open(open_first).show(ui, |ui| {
+            ui.label(RichText::new("These look like them. Untick any that are not.").small().color(p.muted));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+                for f in &sg.faces {
+                    let tex = s.face_texture(ui.ctx(), f.face, &f.crop);
+                    let on = !s.suggest_off.contains(&f.face);
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::click());
+                    if let Some(t) = &tex {
+                        let img = egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), rect.size())).corner_radius(6);
+                        img.tint(if on { Color32::WHITE } else { Color32::from_white_alpha(70) }).paint_at(ui, rect);
+                    }
+                    let tick = Rect::from_min_size(rect.min + Vec2::splat(3.0), Vec2::splat(16.0));
+                    ui.painter().rect_filled(tick, CornerRadius::same(4), if on { p.accent } else { p.window_bg });
+                    ui.painter().rect_stroke(tick, CornerRadius::same(4), Stroke::new(1.0, if on { p.accent } else { p.muted }), egui::StrokeKind::Inside);
+                    if on {
+                        ui.painter().text(tick.center(), Align2::CENTER_CENTER, icons::CHECK, FontId::proportional(12.0), p.accent_fg);
+                    }
+                    if resp.on_hover_text(if on { "Untick: not them" } else { "Tick: it is them" }).clicked() {
+                        if on {
+                            s.suggest_off.insert(f.face);
+                        } else {
+                            s.suggest_off.remove(&f.face);
+                        }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                let label = if kept == 0 { "Add none".to_string() } else { format!("Add {kept} to {}", sg.name) };
+                if ui.button(label).clicked() {
+                    s.actions.push(Action::AnswerSuggestions(sg.person));
+                }
+                if ui.button("None of them").on_hover_text("They go to the groups they fit best.").clicked() {
+                    s.actions.push(Action::RejectSuggestions(sg.person));
+                }
+            });
+        });
+    }
+    ui.add_space(4.0);
+    ui.separator();
 }
 
 fn person_row(ui: &mut Ui, selected: bool, picked: bool, tex: Option<&egui::TextureHandle>, label: &str, count: i64, dim: bool) -> egui::Response {
@@ -938,6 +999,53 @@ mod people_tests {
         run(&mut s, vec![key(false)]);
         let named = s.actions.iter().any(|a| matches!(a, Action::RenamePerson(id, t) if *id == person && t == "Alex"));
         assert!(named, "Enter turns what was typed into the name; actions: {}", s.actions.len());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn suggested_faces_are_shown_ticked_and_only_the_ticked_join_the_named_person() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-maybe", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        for n in 0..4 {
+            image::RgbImage::from_fn(60, 40, |x, y| image::Rgb([x as u8, y as u8, 80 + n])).save(root.join(format!("photos/p{n}.png"))).unwrap();
+        }
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        sedge_kit::install_fonts(&ctx);
+        sedge_kit::apply(&ctx, &sedge_kit::Palette::resolve("sedge", "dark", "", true));
+        let mut s = Studio::with_paths(&ctx, paths);
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode_image(&image::RgbImage::from_pixel(8, 8, image::Rgb([200, 150, 120]))).unwrap();
+        let ids: Vec<i64> = s.photos.iter().map(|p| p.id).collect();
+        let alex = s.catalog.new_person().unwrap();
+        s.catalog.rename_person(alex, "Alex");
+        let face = |v: f32| glint_core::faces::NewFace { x: 0.1, y: 0.1, w: 0.3, h: 0.3, score: 0.9, emb: vec![v; 128], crop: jpg.clone() };
+        s.catalog.add_faces(ids[0], &[face(0.1)], &[Some(alex)]);
+        for id in &ids[1..] {
+            s.catalog.add_faces_with(*id, &[face(0.1)], &[None], &[Some(alex)]);
+        }
+        s.refresh();
+        assert_eq!(s.suggestions.len(), 1);
+        assert_eq!(s.suggestions[0].faces.len(), 3);
+        assert!(s.suggest_off.is_empty(), "every face starts ticked");
+        let size = Vec2::new(300.0, 900.0);
+        let run = |s: &mut Studio| {
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| show_sidebar(ui, s));
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            run(&mut s);
+        }
+        assert_eq!(s.face_tex.len(), 3, "the face pictures were drawn");
+        let off = s.suggestions[0].faces[2].face;
+        s.suggest_off.insert(off);
+        s.apply_action(&ctx, Action::AnswerSuggestions(alex));
+        assert!(s.suggestions.is_empty());
+        let alex_photos = s.catalog.people().iter().find(|p| p.id == alex).unwrap().photos;
+        assert_eq!(alex_photos, 3, "the original and the two ticked faces; the unticked one went elsewhere");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

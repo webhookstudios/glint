@@ -351,9 +351,6 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
         if ui.button(format!("{}  Radial", icons::CIRCLE_DASHED)).on_hover_text("An oval, inside or outside").clicked() {
             add = Some(Shape::Radial { c: [0.5, 0.5], r: [0.28, 0.2], angle: 0.0, feather: 0.5 });
         }
-        if ui.button(format!("{}  Sky", icons::CLOUD)).on_hover_text("Finds the sky for you").clicked() {
-            add = Some(Shape::Sky { sensitivity: 0.5, feather: 0.2 });
-        }
         if ui.button(format!("{}  Subject", icons::USER_FOCUS)).on_hover_text("Finds the main thing in the picture").clicked() {
             add = Some(Shape::Subject { sensitivity: 0.5, feather: 0.2 });
         }
@@ -450,15 +447,7 @@ pub fn panel(ui: &mut Ui, dev: &mut Dev) {
                 small_header(ui, "Sky");
                 value_slider(ui, "Reach", sensitivity, 0.0..=1.0, 100.0, "");
                 value_slider(ui, "Feather", feather, 0.0..=1.0, 100.0, "");
-                if glint_core::ai::installed(&glint_core::ai::SCENE) {
-                    ui.label(RichText::new("Found with the sky model on this computer. Raise Reach if some sky is missing, lower it if the mask spills.").small().color(p.muted));
-                } else {
-                    ui.label(RichText::new("Found from the picture. Raise Reach if some sky is missing, lower it if the mask spills.").small().color(p.muted));
-                    ui.label(RichText::new(format!("A sky model is more exact around trees and roofs and ignores white walls indoors ({:.0} MB, runs on this computer).", glint_core::ai::SCENE.size as f32 / 1_000_000.0)).small().color(p.muted));
-                    if ui.small_button(format!("{}  Download the sky model", icons::DOWNLOAD_SIMPLE)).clicked() {
-                        dev.local.get_model = Some(1);
-                    }
-                }
+                ui.label(RichText::new("Sky masks are not offered any more; this older one still works. Raise Reach if some sky is missing, lower it if the mask spills.").small().color(p.muted));
             }
             Shape::Subject { sensitivity, feather } => {
                 small_header(ui, "Subject");
