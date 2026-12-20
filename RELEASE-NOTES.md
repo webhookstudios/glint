@@ -1,4 +1,11 @@
-# Glint 0.38.1
+# Glint 0.38.2
+
+- **The ⋯ button next to People is smaller**, in line with the heading.
+- **Its menu stays open while you tick options** (sort order, how many photos a group needs,
+  "Look for faces in new photos", "Show hidden groups"). It closes when you click outside it or
+  choose an action.
+
+## Glint 0.38.1
 
 A check of the Develop screen and the rest of the app.
 

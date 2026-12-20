@@ -179,7 +179,9 @@ fn people_section(ui: &mut Ui, s: &mut Studio) {
         ui.label(RichText::new("PEOPLE").size(11.0).strong().color(p.muted));
         if ready || !s.people.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button(RichText::new(icons::DOTS_THREE).size(16.0).color(p.muted), |ui| {
+                // A small icon button; the menu stays open while you tick options.
+                let more = kit::icon_button_sized(ui, icons::DOTS_THREE, "Sort and filter people", 15.0, true, None);
+                egui::Popup::menu(&more).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     ui.label(RichText::new("Sort people by").small().color(p.muted));
                     for (key, label) in [("photos", "Number of photos"), ("name", "Name")] {
                         if ui.radio(s.settings.people_sort == key, label).clicked() {
