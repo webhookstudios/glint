@@ -41,6 +41,8 @@ pub struct Photo {
     pub copy_of: Option<i64>,
     /// The stack this photo is in: the id of the stack's top photo. None when not stacked.
     pub stack: Option<i64>,
+    /// A camera picked by the user for this RAW file's colour (a `camera::label`). None: automatic.
+    pub profile: Option<String>,
 }
 
 impl Photo {
@@ -134,7 +136,7 @@ pub struct Catalog {
     db: Connection,
 }
 
-const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,(SELECT json FROM edits WHERE photo_id=photos.id),copy_of,stack";
+const COLS: &str = "id,path,folder,name,ext,size,mtime,taken,width,height,camera,lens,iso,aperture,shutter,focal,orientation,gps_lat,gps_lon,rating,flag,label,raw,batch,(SELECT json FROM edits WHERE photo_id=photos.id),copy_of,stack,(SELECT camera FROM camera_profiles WHERE path=photos.path)";
 
 pub(crate) const PHOTO_COLS: &str = COLS;
 
@@ -168,6 +170,7 @@ pub(crate) fn row_to_photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
         edit: r.get::<_, Option<String>>(24)?.and_then(|j| serde_json::from_str(&j).ok()),
         copy_of: r.get(25)?,
         stack: r.get(26)?,
+        profile: r.get(27)?,
     })
 }
 
@@ -226,6 +229,7 @@ impl Catalog {
              CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
              CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);
              CREATE TABLE IF NOT EXISTS face_scans(photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE);
+             CREATE TABLE IF NOT EXISTS camera_profiles(path TEXT PRIMARY KEY, camera TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS albums(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
              CREATE TABLE IF NOT EXISTS album_photos(
                album_id INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
@@ -493,6 +497,18 @@ impl Catalog {
 
     /// Takes photos out of the catalog. The files on disk are not touched.
     /// Every entry (originals and virtual copies) that shows this file.
+    /// Picks the camera whose colour a RAW file is developed with (None goes back to automatic).
+    pub fn set_camera_profile(&self, path: &str, camera: Option<&str>) {
+        match camera {
+            Some(c) => {
+                let _ = self.db.execute("INSERT OR REPLACE INTO camera_profiles(path,camera) VALUES(?1,?2)", rusqlite::params![path, c]);
+            }
+            None => {
+                let _ = self.db.execute("DELETE FROM camera_profiles WHERE path=?1", [path]);
+            }
+        }
+    }
+
     pub fn ids_at_path(&self, path: &str) -> Vec<i64> {
         let Ok(mut st) = self.db.prepare("SELECT id FROM photos WHERE path=?1") else { return Vec::new() };
         st.query_map([path], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
@@ -862,5 +878,17 @@ mod tests {
         c.delete_album(a);
         assert!(c.albums().is_empty());
         assert_eq!(c.count(), 2);
+    }
+
+    #[test]
+    fn a_picked_camera_profile_is_remembered_per_file_and_can_be_cleared() {
+        let c = Catalog::open_memory().unwrap();
+        let id = c.insert(&photo("a.cr2", "/p", 1_500_000_000)).unwrap().unwrap();
+        let path = c.photo(id).unwrap().path;
+        assert_eq!(c.photo(id).unwrap().profile, None);
+        c.set_camera_profile(&path, Some("Canon EOS 5D Mark III"));
+        assert_eq!(c.photo(id).unwrap().profile.as_deref(), Some("Canon EOS 5D Mark III"));
+        c.set_camera_profile(&path, None);
+        assert_eq!(c.photo(id).unwrap().profile, None);
     }
 }

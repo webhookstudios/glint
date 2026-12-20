@@ -70,20 +70,25 @@ pub fn set_raw_cache(dir: PathBuf) {
     let _ = RAW_CACHE.set(dir);
 }
 
+/// A short fingerprint of a name, for cache file names.
+fn fnv(s: &str) -> u32 {
+    s.bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193))
+}
+
 /// Longest side of a developed RAW picture kept in the cache.
 const RAW_EDGE: u32 = 2600;
 
 /// A RAW photo developed from its real data, brightened to a normal starting look and kept at
 /// RAW_EDGE. This is the picture editing works on.
 fn raw_proxy(p: &Photo) -> Option<DynamicImage> {
-    let file = RAW_CACHE.get().map(|d| d.join(format!("{}-{}-v2.jpg", p.copy_of.unwrap_or(p.id), p.mtime)));
+    let file = RAW_CACHE.get().map(|d| d.join(format!("{}-{}{}-v2.jpg", p.copy_of.unwrap_or(p.id), p.mtime, p.profile.as_deref().map(|c| format!("-{:08x}", fnv(c))).unwrap_or_default())));
     if let Some(f) = &file
         && let Ok(img) = image::open(f)
     {
         return Some(img);
     }
     let path = Path::new(&p.path);
-    let Some(full) = rawdev::develop_for(path, RAW_EDGE) else { return rawdev::embedded(path).or_else(|| embedded_preview(path)) };
+    let Some(full) = rawdev::develop_with(path, RAW_EDGE, p.profile.as_deref()) else { return rawdev::embedded(path).or_else(|| embedded_preview(path)) };
     let small = full.thumbnail(RAW_EDGE, RAW_EDGE).to_rgba8();
     let out = DynamicImage::ImageRgba8(develop::render(&small, &develop::raw_baseline(&small)));
     if let Some(f) = &file {

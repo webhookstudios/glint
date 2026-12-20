@@ -35,16 +35,27 @@ pub fn develop(path: &Path) -> Option<DynamicImage> {
 /// Develops the real RAW data for a picture whose long side only needs `want_edge` pixels. Bayer
 /// cameras are then read as 2x2 blocks (half size, no demosaic needed, very fast and clean).
 pub fn develop_for(path: &Path, want_edge: u32) -> Option<DynamicImage> {
+    develop_with(path, want_edge, None)
+}
+
+/// Like `develop_for`, using the camera the user picked (a `camera::label`) for colour, when any.
+pub fn develop_with(path: &Path, want_edge: u32, profile: Option<&str>) -> Option<DynamicImage> {
     let bytes = std::fs::read(path).ok()?;
     let raw = craft_raw::decode(&bytes).ok()?;
     drop(bytes);
-    develop_image(&raw, want_edge).map(DynamicImage::ImageRgba8)
+    let chosen = profile.and_then(camera::by_label);
+    develop_image_with(&raw, want_edge, chosen).map(DynamicImage::ImageRgba8)
 }
 
 pub fn develop_image(raw: &RawImage, want_edge: u32) -> Option<RgbaImage> {
+    develop_image_with(raw, want_edge, None)
+}
+
+/// Like `develop_image`, with a camera chosen by the user instead of the one the file names.
+pub fn develop_image_with(raw: &RawImage, want_edge: u32, chosen: Option<&camera::Camera>) -> Option<RgbaImage> {
     let (cw, ch) = raw.info().developed_size();
     let long = cw.max(ch) as u32;
-    let t = transform(raw);
+    let t = transform_with(raw, chosen);
     let planes = if raw.cpp == 3 {
         linear_rgb_planes(raw, &t)?
     } else if raw.cpp == 1 {
@@ -163,8 +174,15 @@ fn mat(m: &camera::Mat3) -> M3 {
 }
 
 /// The colour data to use: the file's own if it has any, else the table row for its camera.
-fn color_data(raw: &RawImage) -> Option<(ColorData, bool)> {
+fn color_data(raw: &RawImage, chosen: Option<&camera::Camera>) -> Option<(ColorData, bool)> {
     let c = &raw.color;
+    if let Some(row) = chosen {
+        let mut c = c.clone();
+        c.illuminant = row.illuminant;
+        c.color_matrix = row.color_matrix.map(|m| Some(mat(&m)));
+        c.forward_matrix = row.forward_matrix.map(|m| Some(mat(&m)));
+        return Some((c, true));
+    }
     let own = c.color_matrix.iter().any(Option::is_some) || c.forward_matrix.iter().any(Option::is_some);
     if own {
         return Some((c.clone(), false));
@@ -179,6 +197,11 @@ fn color_data(raw: &RawImage) -> Option<(ColorData, bool)> {
 }
 
 pub fn transform(raw: &RawImage) -> Transform {
+    transform_with(raw, None)
+}
+
+/// The colour transform, using `chosen` camera's colour data when given.
+pub fn transform_with(raw: &RawImage, chosen: Option<&camera::Camera>) -> Transform {
     // The scene white as the camera saw it, as "neutral" (what a grey object reads in camera RGB).
     let neutral: [f64; 3] = match (raw.color.as_shot_neutral, raw.wb_multipliers) {
         (Some(n), _) if n.iter().all(|v| *v > 0.0 && v.is_finite()) => n,
@@ -190,7 +213,7 @@ pub fn transform(raw: &RawImage) -> Transform {
     let wb = [(inv_n[0] / low) as f32, (inv_n[1] / low) as f32, (inv_n[2] / low) as f32];
     let plain = Transform { wb, m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], fallback: true };
 
-    let Some((c, _from_table)) = color_data(raw) else { return plain };
+    let Some((c, _from_table)) = color_data(raw, chosen) else { return plain };
     let [i0, i1] = c.illuminant;
     let (t0, t1) = (illuminant_kelvin(i0, 2856.0), illuminant_kelvin(i1, 6504.0));
     let (cm, fm) = (&c.color_matrix, &c.forward_matrix);

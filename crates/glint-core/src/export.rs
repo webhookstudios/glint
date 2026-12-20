@@ -148,7 +148,7 @@ pub struct Summary {
 pub fn render_full(p: &Photo) -> Option<RgbaImage> {
     let path = Path::new(&p.path);
     let mut img = if p.raw {
-        let full = rawdev::develop_for(path, u32::MAX)?.to_rgba8();
+        let full = rawdev::develop_with(path, u32::MAX, p.profile.as_deref())?.to_rgba8();
         // The same starting look the editing picture has.
         let small = DynamicImage::ImageRgba8(full.clone()).thumbnail(2600, 2600).to_rgba8();
         let base = develop::raw_baseline(&small);

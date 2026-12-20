@@ -135,6 +135,9 @@ pub struct Dev {
     pub sample: Option<image::RgbaImage>,
     pub last_change: Instant,
     pub raw: bool,
+    /// For a RAW photo: the camera named in the file, and the one the user picked for its colour.
+    pub camera: String,
+    pub profile: Option<String>,
     pub preset_name: String,
     /// The local edits screen (masks and spot removal) is showing.
     pub local_mode: bool,
@@ -263,6 +266,8 @@ impl Dev {
             proof_err: None,
             last_change: Instant::now(),
             raw: photo.raw,
+            camera: photo.camera.clone(),
+            profile: photo.profile.clone(),
             preset_name: String::new(),
             local_mode: false,
             local: Default::default(),

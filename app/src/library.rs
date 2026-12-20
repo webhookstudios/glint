@@ -1048,4 +1048,25 @@ mod people_tests {
         assert_eq!(alex_photos, 3, "the original and the two ticked faces; the unticked one went elsewhere");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn picking_a_camera_for_a_raw_photo_is_remembered_and_can_go_back_to_automatic() {
+        let root = std::env::temp_dir().join(format!("glint-test-{}-cam", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("photos")).unwrap();
+        image::RgbImage::from_pixel(60, 40, image::Rgb([90, 80, 70])).save(root.join("photos/p.png")).unwrap();
+        let paths = Paths::under(&root.join("profile"));
+        glint_core::import::import_path(&paths.catalog_file(), &root.join("photos"), &AtomicBool::new(false), |_| {}).unwrap();
+        let ctx = egui::Context::default();
+        let mut s = Studio::with_paths(&ctx, paths);
+        let id = s.photos[0].id;
+        s.dev = Some(crate::dev::Dev::open(&ctx, &s.photos[0].clone()));
+        let label = glint_core::camera::label(glint_core::camera::cameras().next().unwrap());
+        s.apply_action(&ctx, Action::SetCameraProfile(Some(label.clone())));
+        assert_eq!(s.photo(id).unwrap().profile.as_deref(), Some(label.as_str()));
+        assert_eq!(s.dev.as_ref().unwrap().profile.as_deref(), Some(label.as_str()), "the editor reopened with it");
+        s.apply_action(&ctx, Action::SetCameraProfile(None));
+        assert_eq!(s.photo(id).unwrap().profile, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

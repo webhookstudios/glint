@@ -91,6 +91,45 @@ pub fn find(make: Option<&str>, model: &str) -> Option<&'static Camera> {
     }
 }
 
+/// The name shown for a camera: brand and model, as `by_label` takes it back.
+pub fn label(c: &Camera) -> String {
+    format!("{} {}", c.make, c.model)
+}
+
+/// The table camera with this label (from `label`).
+pub fn by_label(text: &str) -> Option<&'static Camera> {
+    cameras().find(|c| label(c) == text)
+}
+
+/// Every camera, grouped by brand: brands A to Z, and each brand's models in natural order
+/// (so "D80" comes before "D800").
+pub fn brands() -> Vec<(&'static str, Vec<&'static Camera>)> {
+    let mut out: Vec<(&'static str, Vec<&'static Camera>)> = Vec::new();
+    for c in cameras() {
+        match out.iter_mut().find(|(b, _)| b.eq_ignore_ascii_case(c.make)) {
+            Some((_, v)) => v.push(c),
+            None => out.push((c.make, vec![c])),
+        }
+    }
+    out.sort_by_key(|(b, _)| b.to_lowercase());
+    let natural = |s: &str| -> Vec<(bool, String)> {
+        let mut parts: Vec<(bool, String)> = Vec::new();
+        for ch in s.to_lowercase().chars() {
+            let d = ch.is_ascii_digit();
+            match parts.last_mut() {
+                Some((pd, t)) if *pd == d => t.push(ch),
+                _ => parts.push((d, ch.to_string())),
+            }
+        }
+        parts.into_iter().map(|(d, t)| if d { (d, format!("{:0>8}", t)) } else { (d, t) }).collect()
+    };
+    for (_, v) in &mut out {
+        v.sort_by_key(|c| natural(c.model));
+        v.dedup_by_key(|c| c.model);
+    }
+    out
+}
+
 /// Every camera in the tables.
 pub fn cameras() -> impl Iterator<Item = &'static Camera> {
     table::CAMERAS.iter().chain(chart::CAMERAS)
@@ -133,5 +172,21 @@ mod tests {
                 assert!(white.iter().all(|v| v.is_finite() && *v > -0.5 && *v < 3.0), "{} {}", c.make, c.model);
             }
         }
+    }
+
+    #[test]
+    fn cameras_group_by_brand_and_come_back_by_name() {
+        let b = brands();
+        assert!(b.len() > 5, "{} brands", b.len());
+        assert!(b.windows(2).all(|w| w[0].0.to_lowercase() <= w[1].0.to_lowercase()), "brands A to Z");
+        assert_eq!(b.iter().filter(|(n, _)| n.eq_ignore_ascii_case("Canon")).count(), 1, "one Canon group");
+        let (_, nikons) = b.iter().find(|(n, _)| n.eq_ignore_ascii_case("Nikon")).expect("Nikon");
+        let pos = |m: &str| nikons.iter().position(|c| c.model == m);
+        if let (Some(a), Some(c)) = (pos("D80"), pos("D800")) {
+            assert!(a < c, "D80 before D800");
+        }
+        let c = cameras().next().unwrap();
+        assert_eq!(by_label(&label(c)).map(|x| x.model), Some(c.model));
+        assert!(by_label("Nobody Nothing").is_none());
     }
 }

@@ -1,4 +1,13 @@
-# Glint 0.37.0
+# Glint 0.37.1
+
+- **Pick the camera whose colors a RAW photo uses.** Open a RAW photo in Develop and the Light tab
+  starts with **Camera colors**. It says **Automatic** with the camera Glint matched from the file;
+  open it to choose another camera, listed by brand (Canon, Nikon, Sony, Fujifilm, Hasselblad and
+  the others Glint has measured colors for). Pick Automatic to go back. The choice is remembered for
+  that file, applies to its virtual copies, and is used for the editing picture, the thumbnails
+  and export. Your edits stay as they are.
+
+## Glint 0.37.0
 
 - **New photos are looked at for faces on their own.** After you have run "Look for faces" once,
   photos you add later are scanned in the background (stop it with Stop; it does not restart until

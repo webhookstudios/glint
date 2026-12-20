@@ -751,12 +751,15 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
         ui.add_space(2.0);
     });
     let tab = dev.tab;
-    let Dev { edit: e, sample, band, curve_ch, pick_wb, .. } = dev;
+    let Dev { edit: e, sample, band, curve_ch, pick_wb, raw, camera, profile, .. } = dev;
     let d = Edit::default();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.set_width(ui.available_width());
         match tab {
             0 => {
+                if *raw {
+                    camera_row(ui, camera, profile, actions);
+                }
                 if head(ui, "Light", e.exposure != 0.0 || e.contrast != 0.0 || e.highlights != 0.0 || e.shadows != 0.0 || e.whites != 0.0 || e.blacks != 0.0) {
                     (e.exposure, e.contrast, e.highlights, e.shadows, e.whites, e.blacks) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
                 }
@@ -864,6 +867,51 @@ fn edit_pane(ui: &mut Ui, dev: &mut Dev, clip: &Option<Edit>, actions: &mut Vec<
 }
 
 /// Every step of this editing session, newest first. Click one to go back (or forward) to it.
+/// Cameras by brand, built once.
+fn camera_brands() -> &'static Vec<(&'static str, Vec<&'static glint_core::camera::Camera>)> {
+    static B: std::sync::OnceLock<Vec<(&'static str, Vec<&'static glint_core::camera::Camera>)>> = std::sync::OnceLock::new();
+    B.get_or_init(glint_core::camera::brands)
+}
+
+/// For a RAW photo: which camera's colors it is developed with. Automatic follows the camera named
+/// in the file; the menu lists every camera Glint has colors for, grouped by brand.
+fn camera_row(ui: &mut Ui, camera: &str, profile: &Option<String>, actions: &mut Vec<Action>) {
+    use glint_core::camera as cam;
+    let p = kit::palette(ui.ctx());
+    let auto = cam::find(None, camera).map(|c| cam::label(c));
+    let shown = match (profile, &auto) {
+        (Some(c), _) => c.clone(),
+        (None, Some(a)) => format!("Automatic ({a})"),
+        (None, None) => "Automatic".to_string(),
+    };
+    ui.label(RichText::new("Camera colors").size(11.0).color(p.muted)).on_hover_text("RAW files carry no finished colors. Glint uses the file's own color data, or a measured table for the camera. Pick another camera here if your body is missing or looks off.");
+    ui.menu_button(format!("{shown}  {}", icons::CARET_DOWN), |ui| {
+        ui.set_min_width(220.0);
+        if ui.radio(profile.is_none(), "Automatic").clicked() {
+            actions.push(Action::SetCameraProfile(None));
+            ui.close();
+        }
+        ui.separator();
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for (brand, models) in camera_brands() {
+                let on_brand = profile.as_deref().is_some_and(|c| models.iter().any(|m| cam::label(m) == c));
+                ui.menu_button(if on_brand { format!("{brand}  {}", icons::CHECK) } else { brand.to_string() }, |ui| {
+                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        for m in models {
+                            let l = cam::label(m);
+                            if ui.radio(profile.as_deref() == Some(l.as_str()), m.model).clicked() {
+                                actions.push(Action::SetCameraProfile(Some(l)));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    });
+    ui.add_space(6.0);
+}
+
 fn history(ui: &mut Ui, dev: &mut Dev) {
     let p = kit::palette(ui.ctx());
     let (rows, cur): (Vec<String>, usize) = {

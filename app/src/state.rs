@@ -97,6 +97,8 @@ pub enum Action {
     SetPeopleSort(String),
     SetPeopleMin(u32),
     SetAutoFaces(bool),
+    /// Develop the open RAW photo with this camera's colour (None: automatic).
+    SetCameraProfile(Option<String>),
     /// Add the ticked faces to this person; the unticked ones are not them.
     AnswerSuggestions(i64),
     /// None of these faces is this person.
@@ -1475,6 +1477,26 @@ impl Studio {
             Action::NotThisPerson(photo, person) => {
                 self.catalog.not_this_person(photo, person);
                 self.refresh();
+            }
+            Action::SetCameraProfile(choice) => {
+                let Some(id) = self.dev.as_ref().map(|d| d.id) else { return };
+                let Some(path) = self.photo(id).map(|p| p.path.clone()) else { return };
+                self.save_dev(true);
+                self.catalog.set_camera_profile(&path, choice.as_deref());
+                // Everything that shows this file draws again with the new colour.
+                let ids = self.catalog.ids_at_path(&path);
+                for i in &ids {
+                    if let Some(p) = self.catalog.photo(*i) {
+                        glint_core::thumbs::forget_thumb(&self.paths.cache, &p);
+                    }
+                }
+                self.loader.forget(&ids);
+                self.refresh();
+                self.open_dev(ctx, id);
+                self.say(match choice {
+                    Some(c) => format!("Colors now follow the {c}"),
+                    None => "Colors are automatic again".to_string(),
+                });
             }
             Action::SetAutoFaces(on) => {
                 self.settings.auto_faces = on;
