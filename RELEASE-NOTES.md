@@ -1,5 +1,7 @@
 # Glint 0.36.2
 
+- **Fixed: clicking Themes closed the main menu.** The menu now stays open while you open Themes,
+  pick a theme or tick a checkbox. It closes when you choose an action or click outside it.
 - **The Themes part of the main menu folds away and starts folded.** Click Themes to open it (the
   light, dark and system buttons and the theme swatches). The menu is much shorter without it.
 - **Fixed: the circle on the thumbnail size slider (bottom right of the grid) was too big.** It is

@@ -31,7 +31,8 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let menu = kit::icon_button(ui, icons::LIST, "Menu");
-            egui::Popup::menu(&menu).show(|ui| {
+            // Stay open when a click lands on a fold or a checkbox; items that act close it themselves.
+            egui::Popup::menu(&menu).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 // Themes take a lot of room, so they start folded away.
                 egui::CollapsingHeader::new(RichText::new(format!("{}  Themes", icons::PALETTE)).strong()).default_open(false).show(ui, |ui| {
                     if kit::theme_picker(ui, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
