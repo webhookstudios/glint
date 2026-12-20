@@ -1,0 +1,120 @@
+# Builds the Windows, macOS, and Linux installers, and verifies each with --self-check.
+name: Installers
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Which system to build
+        type: choice
+        default: all
+        options: [all, windows, macos, linux]
+
+concurrency:
+  group: installers-${{ github.ref }}-${{ inputs.only }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.event_name == 'push' || inputs.only == 'all' || inputs.only == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p glint
+      - name: Stage Glint folder
+        shell: pwsh
+        run: |
+          $out = "dist\Glint"
+          New-Item -ItemType Directory -Force "$out\licenses" | Out-Null
+          Copy-Item target\release\glint.exe $out
+          Copy-Item LICENSE "$out\licenses\Glint-MIT.txt"
+          Copy-Item licenses\* "$out\licenses"
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & $iscc "/DVersion=$version" packaging\windows\glint.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path dist\Glint -DestinationPath "dist\Glint-$version-windows-portable.zip"
+      - name: Install and run self-check
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist\*-windows-setup.exe).FullName
+          $target = "$env:RUNNER_TEMP\installed"
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$target" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer failed: $($p.ExitCode)" }
+          $p = Start-Process "$target\glint.exe" -ArgumentList '--self-check' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "self-check failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glint-windows
+          path: |
+            dist/*-windows-setup.exe
+            dist/*-windows-portable.zip
+
+  macos:
+    if: github.event_name == 'push' || inputs.only == 'all' || inputs.only == 'macos'
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: ./packaging/macos/build.sh
+      - name: Verify universal app and DMG
+        run: |
+          lipo -archs dist/Glint.app/Contents/MacOS/glint
+          lipo -archs dist/Glint.app/Contents/MacOS/glint | grep -qw arm64
+          lipo -archs dist/Glint.app/Contents/MacOS/glint | grep -qw x86_64
+          codesign --verify --deep --strict dist/Glint.app
+          hdiutil attach -nobrowse -mountpoint /tmp/disk dist/*.dmg
+          cp -R /tmp/disk/Glint.app /tmp/Glint-check.app
+          hdiutil detach /tmp/disk
+          /tmp/Glint-check.app/Contents/MacOS/glint --self-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glint-macos
+          path: dist/*.dmg
+
+  linux:
+    if: github.event_name == 'push' || inputs.only == 'all' || inputs.only == 'linux'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libegl1-mesa-dev libx11-xcb-dev
+      - run: cargo test --workspace
+      - run: ./build-deb.sh
+      - run: sudo apt-get install -y ./dist/*.deb && glint --self-check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Glint-linux
+          path: dist/*.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Glint-{windows,macos,linux}
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l files
+          test "$(ls files/*.deb files/*.dmg files/*-windows-setup.exe files/*-windows-portable.zip | wc -l)" -eq 4
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag --latest \
+            --title "Glint ${GITHUB_REF_NAME#v}" --notes-file RELEASE-NOTES.md
