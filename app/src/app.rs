@@ -260,6 +260,10 @@ impl GlintApp {
 impl eframe::App for GlintApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let s = &mut self.studio;
+        if s.follower.poll(&ctx, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent) {
+            s.settings.save(&s.paths.config);
+        }
         self.apply_theme(&ctx);
         self.studio.loader.pump(&ctx);
         self.studio.poll_import();
@@ -343,6 +347,10 @@ impl eframe::App for GlintApp {
         chrome::show_dialogs(&ctx, &mut self.studio);
         crate::assistant_ui::window(&ctx, &mut self.studio);
         chrome::toast(&ctx, &mut self.studio);
+        let s = &mut self.studio;
+        if sedge_kit::shared::overlays(&ctx, &mut s.follower, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
+            s.settings.save(&s.paths.config);
+        }
         if let (Some(before), Some(d)) = (dev_before, self.studio.dev.as_mut()) {
             let down = ctx.input(|i| i.pointer.any_down());
             d.after_ui(&before, down);

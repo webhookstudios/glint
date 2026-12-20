@@ -34,11 +34,9 @@ pub fn show_header(ui: &mut Ui, s: &mut Studio) {
             // Stay open when a click lands on a fold or a checkbox; items that act close it themselves.
             egui::Popup::menu(&menu).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 // Themes take a lot of room, so they start folded away.
-                egui::CollapsingHeader::new(RichText::new(format!("{}  Themes", icons::PALETTE)).strong()).default_open(false).show(ui, |ui| {
-                    if kit::theme_picker(ui, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
-                        s.settings.save(&s.paths.config);
-                    }
-                });
+                if kit::shared::theme_section(ui, &mut s.follower, &mut s.settings.theme, &mut s.settings.scheme, &mut s.settings.accent).changed {
+                    s.settings.save(&s.paths.config);
+                }
                 if ui.checkbox(&mut s.settings.edit_copy, "Edit a copy, keep the original").on_hover_text("The first time you change a photo, Glint makes a virtual copy and edits that. Your file is never changed either way.").changed() {
                     s.settings.save(&s.paths.config);
                 }

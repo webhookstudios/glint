@@ -311,6 +311,8 @@ pub struct Studio {
     /// A file dialog open in its own thread, so the window keeps answering the system.
     pub picker: Option<(Pick, Receiver<Vec<PathBuf>>)>,
     queued_imports: Vec<PathBuf>,
+    /// Keeps Glint in the shared Sedge look (webhookstudios/theme.json).
+    pub follower: sedge_kit::shared::Follower,
 }
 
 impl Studio {
@@ -319,7 +321,9 @@ impl Studio {
     }
 
     pub fn with_paths(ctx: &egui::Context, paths: Paths) -> Self {
-        let settings = Settings::load(&paths.config);
+        let existed = paths.config.join("settings.json").exists();
+        let mut settings = Settings::load(&paths.config);
+        let follower = sedge_kit::shared::Follower::new("io.github.webhookstudios.Glint", "Glint", &mut settings.theme, &mut settings.scheme, &mut settings.accent, existed);
         let opened = Catalog::open(&paths.catalog_file());
         let library_unreadable = opened.as_ref().err().map(|e| e.to_string());
         let catalog = opened.or_else(|_| Catalog::open_memory()).expect("catalog");
@@ -392,6 +396,7 @@ impl Studio {
             ai: Default::default(),
             picker: None,
             queued_imports: Vec::new(),
+            follower,
         };
         s.user_presets = std::fs::read_to_string(s.paths.config.join("presets.json")).ok().and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
         s.refresh();
