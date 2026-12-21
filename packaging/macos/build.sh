@@ -82,6 +82,10 @@ codesign --force --sign - "$APP"
 DISK="$(mktemp -d)"
 cp -R "$APP" "$DISK/"
 ln -s /Applications "$DISK/Applications"
-hdiutil create -volname Glint -srcfolder "$DISK" -ov -format UDZO \
+# The finished program is in dist/, so free the build leftovers, and set the image size:
+# hdiutil's own guess can be too small ("No space left on device").
+[ -z "${CI:-}" ] || rm -rf target
+SIZE_MB=$(( $(du -sm "$DISK" | awk '{print $1}') + 64 ))
+hdiutil create -volname Glint -srcfolder "$DISK" -size "${SIZE_MB}m" -fs HFS+ -ov -format UDZO \
     "$ROOT/dist/Glint-$VERSION-macos-universal.dmg" >/dev/null
 echo "Built dist/Glint-$VERSION-macos-universal.dmg (needs macOS $NEEDS or newer)"
