@@ -1,4 +1,8 @@
-# Glint 0.38.2
+# Glint 0.38.3
+
+- **Export window:** smaller slider handles, with the numbers beside them lined up.
+
+## Glint 0.38.2
 
 - **The ⋯ button next to People is smaller**, in line with the heading.
 - **Its menu stays open while you tick options** (sort order, how many photos a group needs,
