@@ -59,7 +59,7 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
                 });
                 ui.end_row();
                 ui.label("Columns");
-                ui.add(egui::Slider::new(&mut o.columns, 2..=8));
+                kit::slider(ui, egui::Slider::new(&mut o.columns, 2..=8));
                 ui.end_row();
                 ui.label("File names");
                 ui.checkbox(&mut o.names, "Print under each picture");
@@ -81,7 +81,7 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
                 ui.end_row();
                 if e.format == Format::Jpeg {
                     ui.label("Quality");
-                    ui.add(egui::Slider::new(&mut e.quality, 50..=100));
+                    kit::slider(ui, egui::Slider::new(&mut e.quality, 50..=100));
                     ui.end_row();
                 }
                 ui.label("Size");
@@ -155,8 +155,8 @@ pub fn window(ctx: &egui::Context, s: &mut Studio) {
                                 }
                             }
                         });
-                        ui.add(egui::Slider::new(&mut w.size, 1.0..=10.0).text("Size"));
-                        ui.add(egui::Slider::new(&mut w.opacity, 10.0..=100.0).text("Opacity"));
+                        kit::slider(ui, egui::Slider::new(&mut w.size, 1.0..=10.0).text("Size"));
+                        kit::slider(ui, egui::Slider::new(&mut w.opacity, 10.0..=100.0).text("Opacity"));
                     }
                 });
                 ui.end_row();
