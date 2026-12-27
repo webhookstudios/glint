@@ -92,11 +92,15 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libegl1-mesa-dev libx11-xcb-dev
       - run: cargo test --workspace
       - run: ./build-deb.sh
+      - name: Wrap the .deb as an AppImage
+        run: sudo apt-get install -y squashfs-tools && packaging/appimage.sh dist/*.deb dist
       - run: sudo apt-get install -y ./dist/*.deb && glint --self-check
       - uses: actions/upload-artifact@v4
         with:
           name: Glint-linux
-          path: dist/*.deb
+          path: |
+            dist/*.deb
+            dist/*.AppImage
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
