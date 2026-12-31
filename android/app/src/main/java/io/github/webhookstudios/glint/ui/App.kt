@@ -189,7 +189,7 @@ private fun Welcome(s: AppState) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         androidx.compose.foundation.Image(
-            androidx.compose.ui.res.painterResource(R.mipmap.ic_launcher_foreground), contentDescription = null,
+            androidx.compose.ui.res.painterResource(R.mipmap.glint_logo), contentDescription = null,
             modifier = Modifier.size(120.dp),
         )
         Spacer(Modifier.height(24.dp))

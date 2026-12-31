@@ -16,8 +16,8 @@ android {
         // 29: pictures are saved through MediaStore with a folder of their own, no storage permission.
         minSdk = 29
         targetSdk = 36
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 101
+        versionName = "1.0.1"
     }
     // One APK per chip type: the picture engine is large, and a phone needs only its own copy.
     splits {
