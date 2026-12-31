@@ -1,4 +1,9 @@
-# Glint 0.38.3
+# Glint 0.38.4
+
+- **New icon:** a photo shown before and after editing, in Glint's green.
+- **New: AppImage for Linux.** One file that runs without installing.
+
+## Glint 0.38.3
 
 - **Export window:** smaller slider handles, with the numbers beside them lined up.
 
